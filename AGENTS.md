@@ -24,14 +24,17 @@ points reward, visible order queue). Keep the order queue a separate module.
    mocks in automated tests. Call the live API only for a deliberate manual
    check, one request at a time, and say so before doing it.
 
-## ACE-Step API (to be completed after verification)
+## ACE-Step API (verified 2026-11-30)
 - Base URL and key come from `.env`: `ACE_API_URL`, `ACE_API_KEY`.
-- Auth: `Authorization: Bearer <key>`.
+- In WSL the Windows host is the default gateway (`ip route show default`).
+  Its IP can change after a reboot; if the API is unreachable, check that first.
+- Auth: `Authorization: Bearer <key>`. Without it the server returns 401.
 - Flow: `POST /release_task` -> `POST /query_result` -> `GET /v1/audio`.
-- Always send explicitly: `thinking: true`, `batch_size: 1`,
-  `audio_duration`, `vocal_language`, `audio_format`.
-- The server processes one job at a time; the app must queue requests.
-- Reference: `.refs/ACE-Step-1.5/docs/en/API.md`, live schema at `/openapi.json`.
+- The live schema is saved in `docs/ace-openapi.json`. Trust it over
+  `.refs/ACE-Step-1.5/docs/en/API.md`: the docs are partly outdated
+  (for example, `/v1/models` returns a different shape).
+- The server runs one job at a time. A 60 s track takes about 30 s.
+- See `docs/TASK.md` for the exact request the app must send.
 
 ## Target deployment
 A Docker container on a Unraid server behind a reverse proxy. Both API keys stay
