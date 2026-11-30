@@ -11,8 +11,12 @@ remote ACE-Step server; the app is only the control panel.
    "тяжёлый металл про кота, который проспал работу, женский хриплый вокал".
 3. The backend sends it to an LLM on OpenRouter using the system prompt in
    `docs/song_brief_prompt.md`. The reply is a structured JSON rejection or
-   song brief as specified below.
-4. The app shows the draft. She can edit any field, regenerate the draft, or
+   song brief as specified below. For a request without a specific running
+   time, write a complete, typical-length song for the requested genre and
+   leave the duration blank. For an explicit running time, write lyrics to
+   fit and fill in the duration in seconds.
+4. The app shows the draft. She can enter or clear the duration in seconds,
+   edit the other fields, regenerate the draft, or
    discard it. Nothing is generated without her explicit approval: the lyrics
    will be sung on air.
 5. On approval the job goes into a queue and then to ACE-Step.
@@ -88,7 +92,6 @@ settings page will also cover Twitch configuration and admin user management
   "prompt": "<STYLE tags, English>",
   "lyrics": "<LYRICS with [Verse]/[Chorus] tags>",
   "bpm": 115,
-  "audio_duration": 60,
   "vocal_language": "ru",
   "time_signature": "<TIME from the brief>",
   "thinking": true,
@@ -106,7 +109,11 @@ Every field above matters:
 - `vocal_language` — set from the lyrics language (`ru` or `en`).
 - `time_signature` — taken from the `TIME` field of the LLM brief
   (2, 3, 4 or 6). If the field is missing, send "4".
-- `audio_duration` — keep within 60–90 seconds for tests.
+- For an automatic duration, omit `audio_duration` in both JSON and multipart
+  requests. With thinking enabled, ACE-Step estimates the running time from
+  the approved lyrics and musical parameters. For an explicit length, send
+  the approved integer in seconds as `audio_duration`. The supported range
+  is 10–600 seconds and the generator's GPU can limit the maximum further.
 
 The response contains `data.task_id`, `data.status` and `data.queue_position`.
 
@@ -144,6 +151,8 @@ in `reference_audio`.
 - A Russian request produces an editable draft in under 15 seconds.
 - An approved draft produces a playable track. The progress bar shows both
   the reported percentage and the current stage in Russian.
+- Check both a full song with automatic duration and a request for a specific
+  length. Clearing the field before approval restores automatic duration.
 - Two requests approved back to back are generated one after another.
 - A rejection (`reject: true`) and an unreachable ACE-Step server both show a clear
   message and leave the app usable.
@@ -166,7 +175,8 @@ in `reference_audio`.
 Use OpenRouter structured outputs: `response_format` of type `json_schema`
 with `strict: true`, plus `provider.require_parameters: true`.
 Schema fields: `reject` (boolean), `style` (string), `bpm` (integer),
-`time` (string, one of "2", "3", "4", "6"), `duration` (integer),
+`time` (string, one of "2", "3", "4", "6"), `duration` (integer seconds for
+an explicit request, otherwise JSON `null`),
 `lyrics` (string).
 
 Adapt the "output structure" part and the example in

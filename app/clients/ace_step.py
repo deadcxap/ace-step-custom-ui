@@ -50,11 +50,10 @@ def generation_payload(brief: dict) -> dict:
         approved = Brief.model_validate(brief)
     except ValidationError:
         raise ValueError("Проверьте поля черновика перед отправкой.") from None
-    return {
+    payload = {
         "prompt": approved.style,
         "lyrics": approved.lyrics,
         "bpm": approved.bpm,
-        "audio_duration": approved.duration,
         "vocal_language": approved.language,
         "time_signature": approved.time,
         "thinking": True,
@@ -62,6 +61,9 @@ def generation_payload(brief: dict) -> dict:
         "batch_size": 1,
         "audio_format": "flac",
     }
+    if approved.duration is not None:
+        payload["audio_duration"] = approved.duration
+    return payload
 
 
 def _data(response: httpx.Response):

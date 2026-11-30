@@ -5,7 +5,9 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 
 Tempo = Annotated[int, Field(ge=60, le=180)]
-Duration = Annotated[int, Field(ge=60, le=90)]
+MIN_DURATION = 10
+MAX_DURATION = 600
+Duration = Annotated[int, Field(ge=MIN_DURATION, le=MAX_DURATION)] | None
 Meter = Literal["2", "3", "4", "6"]
 
 
@@ -15,7 +17,7 @@ class Brief(BaseModel):
     style: str = Field(min_length=1, max_length=4000)
     bpm: Tempo
     time: Meter = "4"
-    duration: Duration
+    duration: Duration = None
     lyrics: str = Field(min_length=1, max_length=20000)
     language: Literal["ru", "en"]
 
@@ -41,7 +43,8 @@ class ModelReply(BaseModel):
     style: str
     bpm: Tempo
     time: Meter
-    duration: Duration
+    # Keep explicit requests intact so unsupported lengths get a useful error.
+    duration: int | None
     lyrics: str
 
     @model_validator(mode="before")

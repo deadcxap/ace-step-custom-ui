@@ -151,7 +151,11 @@ function draftPayload() {
   const brief = {};
   for (const key of briefFields) {
     const input = el("brief-" + key);
-    brief[key] = input.type === "number" ? input.valueAsNumber : input.value;
+    if (input.type === "number") {
+      brief[key] = input.value === "" ? null : input.valueAsNumber;
+    } else {
+      brief[key] = input.value;
+    }
   }
   return {brief, reference_id: referenceId || null};
 }

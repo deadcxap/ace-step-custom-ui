@@ -8,6 +8,34 @@ import pytest
 pw = pytest.importorskip("playwright.async_api", reason="Install the browser test extra to run Chromium tests")
 
 
+async def test_song_duration_can_be_overridden_and_returned_to_auto(studio):
+    page = studio
+    await page.locator("#request").fill("Песня для эфира")
+    await page.locator("#create-draft").click()
+    duration = page.get_by_label("Длина, с", exact=True)
+    await pw.expect(duration).to_be_visible()
+    await pw.expect(duration).to_have_value("")
+
+    await duration.fill("210")
+    await pw.expect(page.locator("#save-status")).to_have_text("Сохранено")
+    await page.reload()
+    await pw.expect(duration).to_have_value("210")
+    approve = page.locator("#approve-draft")
+    await duration.fill("0")
+    await approve.click()
+    await pw.expect(duration).to_have_attribute("aria-invalid", "true")
+
+    await duration.fill("")
+    await pw.expect(page.locator("#save-status")).to_have_text("Сохранено")
+    await page.reload()
+    await pw.expect(duration).to_be_visible()
+    await pw.expect(duration).to_have_value("")
+    async with page.expect_request("**/approve") as submitted:
+        await approve.click()
+    assert (await submitted.value).post_data_json["brief"]["duration"] is None
+    await pw.expect(page.locator("#draft-panel")).to_be_hidden()
+
+
 async def test_status_popover_and_click_outside_dirty_settings(studio):
     page = studio
     await page.locator("#connection").click()

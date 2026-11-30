@@ -3,11 +3,15 @@ from urllib.parse import quote
 
 import httpx
 
-from app.briefs import Brief, ModelReply
+from app.briefs import MAX_DURATION, MIN_DURATION, Brief, ModelReply
 
 
 BASE_URL = "https://openrouter.ai/api/v1"
 PROMPT = Path(__file__).resolve().parents[2] / "docs" / "song_brief_prompt.md"
+
+
+class RequestedDurationError(ValueError):
+    """The listener's explicit track length falls outside the generator's range."""
 
 
 def _parse_reply(response: httpx.Response) -> Brief | None:
@@ -17,6 +21,11 @@ def _parse_reply(response: httpx.Response) -> Brief | None:
     reply = ModelReply.model_validate_json(choice["message"]["content"])
     if reply.reject:
         return None
+    if reply.duration is not None and not MIN_DURATION <= reply.duration <= MAX_DURATION:
+        raise RequestedDurationError(
+            f"В заявке указана длительность {reply.duration} с. Укажите от {MIN_DURATION} до "
+            f"{MAX_DURATION} с или оставьте длительность на выбор ACE-Step."
+        )
     return Brief.model_validate(reply.model_dump(exclude={"reject"}))
 
 
@@ -72,6 +81,8 @@ class OpenRouter:
                 raise ValueError("Не удалось получить ответ OpenRouter. Проверьте подключение и попробуйте ещё раз.") from None
             try:
                 brief = _parse_reply(response)
+            except RequestedDurationError:
+                raise
             except (ValueError, TypeError, KeyError, IndexError, AttributeError):
                 messages[0] = {
                     "role": "system",

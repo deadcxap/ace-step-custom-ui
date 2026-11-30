@@ -14,15 +14,18 @@ BRIEF = {"style": "groove metal", "lyrics": "[Verse]\nПесня кота", "bpm
 
 
 @pytest.mark.parametrize("with_reference", [False, True])
-async def test_verified_request_fields_and_preset_upload(tmp_path, with_reference):
+@pytest.mark.parametrize("duration", [None, 60, 240])
+async def test_verified_request_fields_and_preset_upload(tmp_path, with_reference, duration):
     def server(req):
         assert req.url.path == "/release_task" and req.method == "POST"
         assert req.headers["authorization"] == "Bearer example"
         expected = {
             "prompt": BRIEF["style"], "lyrics": BRIEF["lyrics"], "bpm": 115,
-            "audio_duration": 60, "vocal_language": "ru", "time_signature": "4",
+            "vocal_language": "ru", "time_signature": "4",
             "thinking": True, "use_cot_caption": False, "batch_size": 1, "audio_format": "flac",
         }
+        if duration is not None:
+            expected["audio_duration"] = duration
         if with_reference:
             header = ("Content-Type: " + req.headers["content-type"] + "\r\n\r\n").encode()
             message = BytesParser(policy=policy.default).parsebytes(header + req.content)
@@ -43,7 +46,8 @@ async def test_verified_request_fields_and_preset_upload(tmp_path, with_referenc
     clip.write_bytes(b"approved clip")
     async with httpx.AsyncClient(transport=httpx.MockTransport(server)) as http:
         client = AceStep(http, "http://ace.test/", "example")
-        assert await client.submit(BRIEF, clip if with_reference else None) == "123"
+        brief = {**BRIEF, "duration": duration}
+        assert await client.submit(brief, clip if with_reference else None) == "123"
 
 
 @pytest.mark.parametrize(("stage", "label"), [

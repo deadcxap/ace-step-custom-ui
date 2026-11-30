@@ -2,6 +2,7 @@ import json
 
 import httpx
 import pytest
+from pydantic import ValidationError
 
 from app.briefs import Brief
 from app.clients.openrouter import OpenRouter
@@ -21,8 +22,18 @@ def test_language_inference_and_manual_override():
     assert Brief(**{k: v for k, v in SONG.items() if k != "time"}).time == "4"
 
 
+def test_manual_duration_accepts_auto_and_the_supported_range():
+    assert Brief(**{k: v for k, v in SONG.items() if k != "duration"}).duration is None
+    for seconds in (None, 10, 90, 215, 600):
+        assert Brief(**{**SONG, "duration": seconds}).duration == seconds
+    for invalid in (9, 601, 90.5, "90"):
+        with pytest.raises(ValidationError):
+            Brief(**{**SONG, "duration": invalid})
+
+
 @pytest.mark.asyncio
-async def test_retry_an_invalid_brief_once_with_strict_schema():
+@pytest.mark.parametrize("seconds", [None, 180])
+async def test_retry_an_invalid_brief_once_with_strict_schema(seconds):
     requests = []
 
     def send(request):
@@ -36,11 +47,15 @@ async def test_retry_an_invalid_brief_once_with_strict_schema():
         schema = body["response_format"]["json_schema"]
         assert schema["strict"] and schema["schema"]["additionalProperties"] is False
         assert set(schema["schema"]["required"]) == set(SONG) | {"reject"}
-        return completion({**SONG, "reject": False, "bpm": "loud" if len(requests) == 1 else 110})
+        types = schema["schema"]["properties"]["duration"]["anyOf"]
+        assert {item["type"] for item in types} == {"integer", "null"}
+        return completion({**SONG, "reject": False, "duration": seconds,
+                           "bpm": "loud" if len(requests) == 1 else 110})
 
     async with httpx.AsyncClient(transport=httpx.MockTransport(send)) as http:
         brief = await OpenRouter(http, "example/singer", "test-only", "low").generate("Песня")
     assert brief.lyrics == SONG["lyrics"]
+    assert brief.duration == seconds
     assert len(requests) == 2
 
 
@@ -67,6 +82,8 @@ async def test_missing_meter_uses_common_time_without_retrying():
     [
         ({**SONG, "lyrics": "", "reject": False}, "дважды", 2),
         ({**SONG, "time": "7", "reject": False}, "дважды", 2),
+        ({**SONG, "duration": 9, "reject": False}, "9 с. Укажите от 10 до 600", 1),
+        ({**SONG, "duration": 720, "reject": False}, "720 с. Укажите от 10 до 600", 1),
         ({**SONG, "style": "", "lyrics": "", "reject": True}, "отклонён", 1),
     ],
 )

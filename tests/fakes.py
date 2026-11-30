@@ -45,7 +45,7 @@ class FakeServices:
             reply = {
                 "reject": self.reject,
                 "style": "groove metal, downtuned guitar, pounding drums, raspy female vocals, raw production",
-                "bpm": 115, "time": "4", "duration": 90,
+                "bpm": 115, "time": "4", "duration": None,
                 "lyrics": "\n\n".join([verse, chorus, verse, chorus]),
             }
             return httpx.Response(200, json={"choices": [{"message": {"content": json.dumps(reply)}}]})

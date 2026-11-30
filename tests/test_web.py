@@ -152,7 +152,7 @@ def test_approval_freezes_clip_fifo_and_history(tmp_path):
             assert audio.getnframes() == 24000 and any(audio.readframes(5))
 
         url = f"/api/drafts/{first['id']}/approve"
-        edit = {"brief": {**first["brief"], "bpm": 160, "time": "6"}, "reference_id": clip_id}
+        edit = {"brief": {**first["brief"], "bpm": 160, "time": "6", "duration": 210}, "reference_id": clip_id}
         assert not upstream.submissions
         assert client.post(url, json=edit).is_success
         assert client.post(url, json=edit).is_success
@@ -165,6 +165,7 @@ def test_approval_freezes_clip_fifo_and_history(tmp_path):
         submitted = upstream.submissions[0]
         assert submitted["reference_audio"] == reference
         assert submitted["bpm"] == "160" and submitted["time_signature"] == "6"
+        assert submitted["audio_duration"] == "210"
         assert client.delete(f"/api/history/{first['id']}").status_code == 400
         upstream.held_tasks.remove(1)
         jobs_matching(client, lambda jobs: jobs[0]["status"] == "ready" and jobs[1]["status"] == "running")
@@ -181,6 +182,7 @@ def test_approval_freezes_clip_fifo_and_history(tmp_path):
         upstream.held_tasks.remove(2)
         jobs_matching(client, lambda jobs: len(jobs) == 1 and jobs[0]["status"] == "ready")
         assert len(upstream.submissions) == 2
+        assert "audio_duration" not in upstream.submissions[1]
         assert client.get("/api/state").json()["drafts"] == []
 
     with panel(tmp_path, upstream) as restarted:
