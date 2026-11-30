@@ -13,7 +13,7 @@
   <Config Name="Ключ API ACE-Step" Target="ACE_API_KEY" Default="" Mode="" Description="Ключ для доступа к серверу ACE-Step." Type="Variable" Display="always" Required="true" Mask="true"/>
   <Config Name="Ключ API OpenRouter" Target="OPENROUTER_API_KEY" Default="" Mode="" Description="Ключ OpenRouter для подготовки черновиков." Type="Variable" Display="always" Required="true" Mask="true"/>
   <Config Name="Модель OpenRouter" Target="OPENROUTER_MODEL" Default="" Mode="" Description="Идентификатор модели OpenRouter с поддержкой структурированных ответов." Type="Variable" Display="always" Required="true" Mask="false"/>
-  <Config Name="Глубина рассуждения OpenRouter" Target="OPENROUTER_REASONING_EFFORT" Default="low" Mode="" Description="Уровень рассуждения для подготовки черновика." Type="Variable" Display="always" Required="false" Mask="false">low</Config>
+  <Config Name="Глубина рассуждения OpenRouter" Target="OPENROUTER_REASONING_EFFORT" Default="low" Mode="" Description="Уровень рассуждения для подготовки черновика. none → low → medium → high → xhigh → max" Type="Variable" Display="always" Required="false" Mask="false">low</Config>
   <Config Name="Логин администратора" Target="ADMIN_USERNAME" Default="" Mode="" Description="Имя для входа в панель." Type="Variable" Display="always" Required="true" Mask="false"/>
   <Config Name="Пароль администратора" Target="ADMIN_PASSWORD" Default="" Mode="" Description="Пароль для входа в панель." Type="Variable" Display="always" Required="true" Mask="true"/>
 </Container>

@@ -43,7 +43,7 @@
 
 ## Шаблон для Unraid
 
-Для установки через вкладку Docker в Unraid подготовлен [XML-шаблон](deploy/unraid/ace-step-custom-ui.xml). Он использует тот же образ `ghcr.io/deadcxap/ace-step-custom-ui:latest`.
+Для установки через вкладку Docker в Unraid подготовлен [XML-шаблон](deploy/unraid/my-ace-step-custom-ui.xml). Он использует тот же образ `ghcr.io/deadcxap/ace-step-custom-ui:latest`.
 
 1. Поместите XML на сервер Unraid в `/boot/config/plugins/dockerMan/templates-user/my-ace-step-custom-ui.xml`.
 2. Откройте **Docker → Add Container** и выберите шаблон `ace-step-custom-ui`.
