@@ -3,41 +3,60 @@ name: Test and publish panel
 on:
   pull_request:
   push:
-    branches: [main]
+    branches: ['**']
+    tags: ['v*', 'feature/**']
 
 permissions:
   contents: read
 
+env:
+  IMAGE: ghcr.io/deadcxap/ace-step-custom-ui
+
 jobs:
   test:
+    if: github.event.deleted != true
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
+      - name: Test publication rules
+        run: python3 -m unittest discover -s .github/scripts -p 'test_*.py'
       - name: Run integration tests with mock services
         run: |
           docker build --target test -t ace-panel-tests .
           docker run --rm --network none ace-panel-tests
 
-  publish:
-    if: github.event_name == 'push'
+  branch:
+    if: github.event_name == 'push' && github.ref_type == 'branch'
     needs: test
     runs-on: ubuntu-latest
     permissions:
       contents: read
       packages: write
-    env:
-      IMAGE: ghcr.io/deadcxap/ace-step-custom-ui
     concurrency:
-      group: publish-ace-step-custom-ui
-      cancel-in-progress: true
+      group: panel-branch-${{ github.ref }}
+      queue: max
     steps:
       - uses: actions/checkout@v6
-      - name: Build panel image
-        run: docker build --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" -t "$IMAGE:$GITHUB_SHA" -t "$IMAGE:latest" .
-      - name: Publish to GHCR
+      - name: Publish the current branch head
         env:
-          REGISTRY_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          printf '%s' "$REGISTRY_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
-          docker push "$IMAGE:$GITHUB_SHA"
-          docker push "$IMAGE:latest"
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: python3 .github/scripts/publish.py
+
+  release:
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    needs: test
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      packages: write
+    concurrency:
+      group: panel-releases
+      queue: max
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+      - name: Publish the tagged image and release notes
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: python3 .github/scripts/publish.py
