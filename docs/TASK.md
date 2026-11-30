@@ -121,3 +121,6 @@ Adapt the "output structure" part and the example in
 Always validate the reply (ranges, non-empty lyrics) and retry once if it
 is invalid. If the configured model does not support structured outputs,
 report that clearly at startup instead of failing on the first request.
+
+Set reasoning effort to low via OpenRouter's `reasoning` parameter and make
+it configurable (`OPENROUTER_REASONING_EFFORT` in `.env`, default `low`).
