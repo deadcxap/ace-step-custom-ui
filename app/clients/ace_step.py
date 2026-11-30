@@ -123,10 +123,12 @@ class AceStep:
 
     async def _read(self, method: str, path: str, **options):
         try:
-            response = await self.http.request(method, self.base + path, headers=self.headers,
-                                               follow_redirects=False, timeout=6, **options)
-            response.raise_for_status()
-        except httpx.HTTPError as exc:
+            # Bound the whole poll, including responses delivered a few bytes at a time.
+            async with asyncio.timeout(6):
+                response = await self.http.request(method, self.base + path, headers=self.headers,
+                                                   follow_redirects=False, timeout=6, **options)
+                response.raise_for_status()
+        except (httpx.HTTPError, TimeoutError) as exc:
             raise AceError(DISCONNECTED) from exc
         return _data(response)
 
@@ -140,7 +142,15 @@ class AceStep:
             if type(status) is not int or status not in (0, 1, 2):
                 raise AceError(BAD_RESPONSE)
             if status == 2:
-                return JobUpdate(status=2)
+                # ACE marks stale cache entries as failed even while its worker runs.
+                # Only this explicit contradiction needs an independent idle check.
+                try:
+                    cached_status = json.loads(item["result"])[0]["status"]
+                except (KeyError, TypeError, IndexError, ValueError):
+                    cached_status = None
+                if type(cached_status) is int and cached_status == 0:
+                    return JobUpdate(0, "Проверяем состояние генератора")
+                return JobUpdate(2)
             results = json.loads(item["result"])
             if not isinstance(results, list):
                 raise AceError(BAD_RESPONSE)

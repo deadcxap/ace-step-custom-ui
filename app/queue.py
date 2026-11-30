@@ -82,7 +82,8 @@ class Queue:
     def state(self) -> list[dict]:
         with self._db() as db:
             rows = db.execute("""
-                SELECT id, request, status, stage, error, progress, created_at, ready_at, last_update, status_since
+                SELECT id, request, status, stage, error, progress, created_at, ready_at,
+                       last_update, status_since, submitted_at
                 FROM jobs WHERE status != 'removed' ORDER BY seq
             """).fetchall()
         jobs = []
@@ -91,6 +92,13 @@ class Queue:
         for row in rows:
             job = dict(row)
             since = job.pop("status_since")
+            submitted = job.pop("submitted_at")
+            if job["status"] in {"running", "timed_out"} and submitted is not None:
+                deadline = submitted + self.deadline
+                if now >= deadline:
+                    # Keep the warning timely even during a pending network request.
+                    job.update(status="timed_out", stage=TIMEOUT, error=TIMEOUT, progress=None)
+                    since = deadline
             job["last_response_seconds"] = None
             if job["status"] in {"running", "timed_out", "finishing"} and since is not None and now - since > 30:
                 if job["last_update"] is not None:
@@ -208,7 +216,7 @@ class Queue:
             self._update(row, idle_since=first_idle if idle else None)
 
     async def _poll(self, row: sqlite3.Row) -> None:
-        expired = time.time() - row["submitted_at"] >= self.deadline
+        expired = row["status"] == "timed_out" or time.time() - row["submitted_at"] >= self.deadline
         if expired and row["status"] != "timed_out":
             self._update(row, status="timed_out", stage=TIMEOUT, error=TIMEOUT, progress=None)
         if not row["remote_id"]:
@@ -226,18 +234,15 @@ class Queue:
             return
         now = time.time()
         expired = expired or now - row["submitted_at"] >= self.deadline
-        if expired:
-            if update.status in (1, 2):
-                self._ended(row, EXPIRED)
-            else:
-                self._update(row, status="timed_out", stage=TIMEOUT, error=TIMEOUT,
-                             progress=None, last_update=now)
-                await self._reconcile(row, EXPIRED)
-        elif update.status == 2:
+        if update.status == 2:
             self._ended(row, "ACE-Step сообщил об ошибке генерации.")
         elif update.status == 1:
             self._update(row, status="finishing", stage="Подготавливаем файл", progress=99,
                          audio_route=update.file, error=None, last_update=now)
+        elif expired:
+            self._update(row, status="timed_out", stage=TIMEOUT, error=TIMEOUT,
+                         progress=None, last_update=now)
+            await self._reconcile(row, EXPIRED)
         else:
             self._update(row, progress=update.progress, stage=update.stage, error=None, last_update=now)
 
@@ -248,8 +253,12 @@ class Queue:
         if fresh:
             try:
                 clip = self.clips / row["clip"] if row["clip"] else None
-                remote_id = await self.ace.submit(json.loads(row["brief"]), clip)
+                async with asyncio.timeout(self.deadline):
+                    remote_id = await self.ace.submit(json.loads(row["brief"]), clip)
                 self._update(row, remote_id=remote_id, stage="Задание принято", last_update=time.time())
+            except TimeoutError:
+                # The POST may have reached ACE. Keep the slot until it is confirmed idle.
+                self._update(row, status="timed_out", stage=TIMEOUT, error=TIMEOUT, progress=None)
             except SubmissionUncertain as exc:
                 self._update(row, stage=str(exc), error=str(exc))
             except (AceError, ValueError, OSError) as exc:

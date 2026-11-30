@@ -1,11 +1,13 @@
 import asyncio
+import json
 from contextlib import suppress
 from types import SimpleNamespace
 
+import httpx
 import pytest
 
 import app.queue as queue_module
-from app.clients.ace_step import AceError, JobUpdate, SubmissionUncertain
+from app.clients.ace_step import AceError, AceStep, JobUpdate, SubmissionUncertain
 from app.queue import Queue
 
 
@@ -114,6 +116,107 @@ async def test_timeout_holds_slot_until_idle(tmp_path, monkeypatch):
     assert len(generator.submissions) == 2
 
 
+async def test_ready_track_is_recovered_after_panel_misses_the_deadline(tmp_path, monkeypatch):
+    now = 1_000.0
+    monkeypatch.setattr(queue_module, "time", SimpleNamespace(time=lambda: now))
+    generator = Generator()
+    queue = Queue(tmp_path, generator)
+    queue.enqueue("a", "Первая", BRIEF)
+    queue.enqueue("b", "Вторая", BRIEF)
+    await queue._step()
+    generator.updates["1"] = JobUpdate(1, file="/v1/audio?path=finished.flac")
+    # ACE-Step finished while the panel was offline. Its next poll arrives late.
+    now += 240
+    resumed = Queue(tmp_path, generator)
+    await resumed._step()
+    assert [job["status"] for job in resumed.state()] == ["running", "queued"]
+    assert resumed.state()[0]["stage"] == "Подготавливаем файл"
+    await resumed._step()
+    assert resumed.media("a").read_bytes() == b"/v1/audio?path=finished.flac"
+    assert resumed.state()[0]["error"] is None
+    assert len(generator.submissions) == 1
+    await resumed._step()
+    assert [job["status"] for job in resumed.state()] == ["ready", "running"]
+    assert len(generator.submissions) == 2
+
+
+async def test_timeout_is_visible_while_a_result_request_is_pending(tmp_path, monkeypatch):
+    now = 1_000.0
+    monkeypatch.setattr(queue_module, "time", SimpleNamespace(time=lambda: now))
+    polling = asyncio.Event()
+    reply = asyncio.Event()
+
+    class SlowGenerator(Generator):
+        async def query(self, task_id):
+            polling.set()
+            await reply.wait()
+            return JobUpdate(1, file="/v1/audio?path=late.flac")
+
+    generator = SlowGenerator()
+    queue = Queue(tmp_path, generator)
+    queue.enqueue("a", "Первая", BRIEF)
+    queue.enqueue("b", "Вторая", BRIEF)
+    await queue._step()
+    now += 179
+    worker = asyncio.create_task(queue._step())
+    await polling.wait()
+    try:
+        assert queue.state()[0]["status"] == "running"
+        now += 1
+        first, second = queue.state()
+        assert first["status"] == "timed_out" and "Проверьте ACE-Step" in first["error"]
+        assert second["status"] == "queued" and len(generator.submissions) == 1
+    finally:
+        reply.set()
+        await worker
+    await queue._step()
+    assert queue.state()[0]["status"] == "ready"
+
+
+async def test_expired_ace_cache_entry_cannot_release_a_busy_generator(tmp_path, monkeypatch):
+    now = 1_000.0
+    monkeypatch.setattr(queue_module, "time", SimpleNamespace(time=lambda: now))
+    submissions = []
+    running = 1
+
+    def server(request):
+        if request.url.path == "/release_task":
+            submissions.append(request)
+            return httpx.Response(200, json={"data": {"task_id": str(len(submissions))}})
+        if request.url.path == "/v1/stats":
+            data = {"jobs": {"queued": 0, "running": running}, "queue_size": 0}
+        else:
+            assert request.url.path == "/query_result"
+            task_id = json.loads(request.content)["task_id_list"][0]
+            # ACE's cache expiry changes the outer status without stopping its worker.
+            cached = {"status": 2, "stage": "failed"}
+            if task_id == "1":
+                cached = {"create_time": 1_000, "status": 0, "stage": "Generating music", "progress": 0.7}
+            data = [{"task_id": task_id, "result": json.dumps([cached]), "status": 2}]
+        return httpx.Response(200, json={"data": data})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(server)) as http:
+        queue = Queue(tmp_path, AceStep(http, "http://ace.test", "test"))
+        queue.enqueue("a", "Первая", BRIEF)
+        queue.enqueue("b", "Вторая", BRIEF)
+        await queue._step()
+        now += 3601
+        await queue._step()
+        await queue._step()
+        assert [job["status"] for job in queue.state()] == ["timed_out", "queued"]
+        assert len(submissions) == 1
+        running = 0
+        await queue._step()
+        now += 3
+        await queue._step()
+        await queue._step()
+        assert [job["status"] for job in queue.state()] == ["failed", "running"]
+        assert len(submissions) == 2
+        await queue._step()
+        assert queue.state()[1]["status"] == "failed"
+        assert "ошибке генерации" in queue.state()[1]["error"]
+
+
 async def test_last_response_visible_only_when_displayed_status_stalls(tmp_path, monkeypatch):
     now = 1000.0
     monkeypatch.setattr(queue_module, "time", SimpleNamespace(time=lambda: now))
@@ -177,3 +280,20 @@ async def test_uncertain_ack_is_not_retried_and_unreachable_is_visible(tmp_path,
     queue.enqueue("b", "Вторая", BRIEF, None)
     await queue._step()
     assert queue.state()[1]["error"] == "Нет связи с ACE-Step."
+
+
+async def test_unanswered_submission_reaches_reconciliation_without_a_second_post(tmp_path):
+    class MissingAck(Generator):
+        async def submit(self, brief, clip):
+            self.submissions.append(brief)
+            await asyncio.Event().wait()
+
+    generator = MissingAck()
+    queue = Queue(tmp_path, generator, deadline=0.02)
+    queue.enqueue("a", "Первая", BRIEF)
+    queue.enqueue("b", "Вторая", BRIEF)
+    async with asyncio.timeout(1):
+        await queue._step()
+    assert [job["status"] for job in queue.state()] == ["timed_out", "queued"]
+    await queue._step()
+    assert len(generator.submissions) == 1

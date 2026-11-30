@@ -69,7 +69,9 @@ settings page will also cover Twitch configuration and admin user management
   jobs and timeouts visibly. The generation deadline is 180 seconds from submission.
   Time waiting in the app queue does not count. On timeout, tell the streamer to
   check ACE-Step. Keep the next job waiting until the previous job has ended
-  or the server is confirmed idle. Queued jobs can be withdrawn before submission.
+  or the server is confirmed idle. If a later poll returns a finished track,
+  including after a panel restart, save it to history and resume the queue.
+  Queued jobs can be withdrawn before submission.
 - Propose the stack and the file layout before writing code. Prefer the
   simplest option that meets the requirements.
 
