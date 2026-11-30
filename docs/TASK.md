@@ -100,3 +100,24 @@ in `reference_audio`.
 - A `REJECT` reply and an unreachable ACE-Step server both show a clear
   message and leave the app usable.
 - Automated tests use mocks and never call the live APIs.
+
+## Reference material in `.refs`
+- `docs/ace-openapi.json` — live API schema (authoritative).
+- `.refs/ACE-Step-1.5/.claude/skills/acestep/` — the authors' own API client
+  skill: `api-reference.md` and example scripts. Read them, do not run them.
+- `.refs/ACE-Step-1.5/.claude/skills/acestep-songwriting/SKILL.md` — the
+  authors' guidance on writing captions and lyrics. Use it when refining
+  `docs/song_brief_prompt.md`.
+
+## LLM reply format
+Use OpenRouter structured outputs: `response_format` of type `json_schema`
+with `strict: true`, plus `provider.require_parameters: true`.
+Schema fields: `reject` (boolean), `style` (string), `bpm` (integer),
+`time` (string, one of "2", "3", "4", "6"), `duration` (integer),
+`lyrics` (string).
+
+Adapt the "output structure" part and the example in
+`docs/song_brief_prompt.md` to this JSON shape; keep every rule as is.
+Always validate the reply (ranges, non-empty lyrics) and retry once if it
+is invalid. If the configured model does not support structured outputs,
+report that clearly at startup instead of failing on the first request.
