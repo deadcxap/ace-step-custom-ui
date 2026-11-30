@@ -219,7 +219,8 @@ def attach_routes(app: FastAPI):
         logger.info("%s через OpenRouter.", operation)
         try:
             await state.ensure_model()
-            return (await state.llm.generate(text, on_usage=on_usage, instrumental=instrumental)).model_dump()
+            with state.health.drafting():
+                return (await state.llm.generate(text, on_usage=on_usage, instrumental=instrumental)).model_dump()
         except OpenRouterError as exc:
             logger.warning("%s не удалось. %s", operation, exc)
             raise

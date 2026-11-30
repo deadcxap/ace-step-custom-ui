@@ -24,6 +24,7 @@ ACTIVE = "('running', 'timed_out', 'finishing')"
 TIMEOUT = "Генерация длится больше 3 минут. Проверьте ACE-Step. Следующая заявка ждёт."
 EXPIRED = "Генерация превысила лимит в 3 минуты."
 LOST = "Нет подтверждения отправки. Проверяем, свободен ли генератор."
+RESTORE_CONFIGURATION = "Восстановите прежние настройки ACE-Step для активной заявки."
 logger = logging.getLogger("uvicorn.error.panel.queue")
 
 
@@ -42,7 +43,7 @@ def _mp3_seconds(path: Path) -> float | None:
 
 
 class Queue:
-    def __init__(self, data_dir: Path, ace: AceStep, poll_interval: float = 2.5, deadline: float = 180,
+    def __init__(self, data_dir: Path, ace: AceStep | None, poll_interval: float = 2.5, deadline: float = 180,
                  *, account_exists: Callable[[str], bool] | None = None):
         self.root = Path(data_dir)
         self.tracks = self.root / "tracks"
@@ -67,6 +68,8 @@ class Queue:
                 )
             """)
             columns = {column["name"] for column in db.execute("PRAGMA table_info(jobs)")}
+            if "ace_config" not in columns:
+                db.execute("ALTER TABLE jobs ADD COLUMN ace_config TEXT")
             if "owner" not in columns:
                 db.execute("ALTER TABLE jobs ADD COLUMN owner TEXT NOT NULL DEFAULT 'admin'")
             db.execute("CREATE INDEX IF NOT EXISTS jobs_by_owner ON jobs(owner, seq)")
@@ -161,10 +164,12 @@ class Queue:
             submitted = job.pop("submitted_at")
             if job["status"] in {"running", "timed_out"} and submitted is not None:
                 deadline = submitted + self.deadline
-                if now >= deadline:
+                if now >= deadline and row["error"] != RESTORE_CONFIGURATION:
                     # Keep the warning timely even during a pending network request.
                     job.update(status="timed_out", stage=TIMEOUT, error=TIMEOUT, progress=None)
                     since = deadline
+            if self.ace is None and job["status"] in {"running", "timed_out", "finishing"}:
+                job.update(stage=RESTORE_CONFIGURATION, error=RESTORE_CONFIGURATION, progress=None)
             job["last_response_seconds"] = None
             if job["status"] in {"running", "timed_out", "finishing"} and since is not None and now - since > 30:
                 if job["last_update"] is not None:
@@ -173,6 +178,8 @@ class Queue:
                 job["status"] = "running"
             job["position"] = None
             if job["status"] == "queued":
+                if self.ace is None:
+                    job["stage"] = "Ожидаем настройки ACE-Step"
                 waiting += 1
                 job["position"] = waiting
             job["deletable"] = job["status"] in {"ready", "failed"}
@@ -302,18 +309,25 @@ class Queue:
             if directory.is_dir() and not directory.is_symlink():
                 shutil.rmtree(directory)
 
+    def active_configuration(self) -> sqlite3.Row | None:
+        with self._db() as db:
+            return db.execute(f"SELECT ace_config FROM jobs WHERE status IN {ACTIVE}").fetchone()
+
     def _next(self) -> tuple[sqlite3.Row | None, bool]:
+        configuration = getattr(self.ace, "configuration_id", None)
         with self._db() as db:
             db.execute("BEGIN IMMEDIATE")
             current = db.execute(f"SELECT * FROM jobs WHERE status IN {ACTIVE}").fetchone()
             if current:
+                if current["ace_config"] is None and configuration:
+                    db.execute("UPDATE jobs SET ace_config=? WHERE seq=?", (configuration, current["seq"]))
                 return current, False
             # Commit the submission intent before sending a non-idempotent POST.
             now = time.time()
             row = db.execute("""
-                UPDATE jobs SET status='running', stage='Отправляем в ACE-Step', submitted_at=?, status_since=?
+                UPDATE jobs SET status='running', stage='Отправляем в ACE-Step', submitted_at=?, status_since=?, ace_config=?
                 WHERE seq=(SELECT MIN(seq) FROM jobs WHERE status='queued') RETURNING *
-            """, (now, now)).fetchone()
+            """, (now, now, configuration)).fetchone()
             if row and self.account_exists and not self.account_exists(row["owner"]):
                 # Deleting an account withdraws its waiting work even across a restart.
                 db.execute("""UPDATE jobs SET status='failed', stage='Ошибка', submitted_at=NULL,
@@ -398,8 +412,14 @@ class Queue:
             self._update(row, progress=update.progress, stage=update.stage, error=None, last_update=now)
 
     async def _step(self) -> None:
+        if self.ace is None:
+            return
         row, fresh = self._next()
         if row is None:
+            return
+        if row["ace_config"] and row["ace_config"] != getattr(self.ace, "configuration_id", None):
+            if row["error"] != RESTORE_CONFIGURATION:
+                self._update(row, stage=RESTORE_CONFIGURATION, error=RESTORE_CONFIGURATION, progress=None)
             return
         if fresh:
             try:

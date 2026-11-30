@@ -1,6 +1,7 @@
 """HTTP client for the standalone ACE-Step API."""
 
 import asyncio
+import hashlib
 import json
 import math
 import mimetypes
@@ -90,10 +91,16 @@ def _audio_route(value: str) -> str:
 
 
 class AceStep:
+    @staticmethod
+    def endpoint_id(url: str) -> str:
+        # Store only a fingerprint in the queue. Credentials may rotate on the same server.
+        return hashlib.sha256(str(httpx.URL(url)).rstrip("/").encode()).hexdigest()
+
     def __init__(self, http: httpx.AsyncClient, base_url: str, api_key: str):
         self.http = http
         self.base = base_url.rstrip("/")
         self.headers = {"Authorization": f"Bearer {api_key}"}
+        self.configuration_id = self.endpoint_id(base_url)
 
     async def submit(self, brief: dict, reference: Path | None) -> str:
         return await self.submit_payload(generation_payload(brief), reference)

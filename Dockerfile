@@ -23,4 +23,4 @@ ARG PANEL_BUILD_COMMIT
 ENV PANEL_BUILD_VERSION=${PANEL_BUILD_VERSION} PANEL_BUILD_COMMIT=${PANEL_BUILD_COMMIT}
 ENTRYPOINT ["/usr/local/bin/panel-entrypoint"]
 EXPOSE 8000
-CMD ["uvicorn", "app.main:create_app", "--factory", "--host", "0.0.0.0", "--port", "8000", "--workers", "1"]
+CMD ["uvicorn", "app.main:create_app", "--factory", "--host", "0.0.0.0", "--port", "8000", "--workers", "1", "--no-proxy-headers"]

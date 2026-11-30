@@ -1,0 +1,248 @@
+"""Resolve service settings from persistent overrides, container variables and defaults."""
+
+import asyncio
+import ipaddress
+import logging
+import os
+import re
+import tempfile
+from pathlib import Path
+from stat import S_IMODE
+from urllib.parse import urlsplit
+
+import httpx
+from cryptography.fernet import Fernet, InvalidToken
+from fastapi import HTTPException
+from uvicorn.middleware.proxy_headers import ProxyHeadersMiddleware
+
+from app.clients.ace_step import AceStep
+from app.clients.openrouter import BASE_URL, OpenRouter, OpenRouterError
+from app.health import check_endpoint
+
+
+FIELDS = {
+    "ACE_API_URL": "ace_url", "ACE_API_KEY": "ace_key",
+    "OPENROUTER_API_KEY": "router_key", "OPENROUTER_MODEL": "model",
+    "OPENROUTER_REASONING_EFFORT": "effort", "FORWARDED_ALLOW_IPS": "forwarded_allow_ips",
+    "UVICORN_LOG_LEVEL": "log_level",
+}
+RUNTIME_KEYS = frozenset(FIELDS)
+SECRETS = {"ACE_API_KEY", "OPENROUTER_API_KEY"}
+DEFAULTS = {"OPENROUTER_REASONING_EFFORT": "low", "FORWARDED_ALLOW_IPS": "127.0.0.1,::1", "UVICORN_LOG_LEVEL": "info"}
+ACE_KEYS = {"ACE_API_URL", "ACE_API_KEY"}
+ROUTER_KEYS = {"OPENROUTER_API_KEY", "OPENROUTER_MODEL", "OPENROUTER_REASONING_EFFORT"}
+LEVELS = {"trace": 5, "debug": logging.DEBUG, "info": logging.INFO, "warning": logging.WARNING,
+          "error": logging.ERROR, "critical": logging.CRITICAL}
+ROUTER_UNSET = "Укажите модель и ключ OpenRouter в глобальных настройках."
+ACE_UNSET = "Укажите адрес и ключ ACE-Step в глобальных настройках."
+
+
+def _validate(key, value):
+    if not isinstance(value, str) or not value.strip() or len(value) > 4096:
+        raise ValueError(f"Проверьте значение {key}.")
+    value = value.strip()
+    if key in SECRETS:
+        if not value.isascii() or any(not 33 <= ord(c) <= 126 for c in value):
+            raise ValueError(f"Проверьте формат ключа {key}.")
+    elif key == "ACE_API_URL":
+        try:
+            url = urlsplit(value)
+            if (url.scheme not in {"https", "http"} or not url.hostname or url.username is not None
+                    or url.query or url.fragment or not value.isascii() or "\\" in value
+                    or any(ord(c) < 33 or ord(c) == 127 for c in value)):
+                raise ValueError
+            if url.port == 0 or not httpx.URL(value).host:
+                raise ValueError
+        except (ValueError, httpx.InvalidURL):
+            raise ValueError("Укажите HTTP(S)-адрес ACE-Step без логина, пароля и параметров.") from None
+        value = value.rstrip("/")
+    elif key == "OPENROUTER_MODEL" and (not re.fullmatch(r"[^\s/?#]+/[^\s?#]+", value)
+                                       or not value.isprintable()):
+        raise ValueError("Укажите модель OpenRouter в формате автор/модель.")
+    elif key == "OPENROUTER_REASONING_EFFORT" and value not in {"none", "minimal", "low", "medium", "high", "xhigh", "max"}:
+        raise ValueError("Выберите допустимую глубину рассуждения.")
+    elif key == "FORWARDED_ALLOW_IPS":
+        try:
+            peers = [part.strip() for part in value.split(",")]
+            if any(not ipaddress.ip_network(peer).prefixlen for peer in peers):
+                raise ValueError
+        except ValueError:
+            raise ValueError("Укажите доверенные IP-адреса или подсети прокси через запятую.") from None
+        value = ",".join(peers)
+    elif key == "UVICORN_LOG_LEVEL" and value not in LEVELS:
+        raise ValueError("Выберите допустимый уровень журналирования.")
+    return value
+
+
+class RuntimeSettings:
+    def __init__(self, state, config, http):
+        self.state = state
+        self.http = http
+        self.lock = asyncio.Lock()
+        self.key_path = Path(config.data_dir) / ".private" / "settings.key"
+        self.external = {name: getattr(config, attr) for name, attr in FIELDS.items()}
+        self.overrides = {}
+        with state.store.connect() as db:
+            db.execute("CREATE TABLE IF NOT EXISTS global_override (name TEXT PRIMARY KEY, value TEXT NOT NULL)")
+            for name, value in db.execute("SELECT name, value FROM global_override"):
+                if name in FIELDS:
+                    if name in SECRETS:
+                        try:
+                            value = self._cipher(create=False).decrypt(value.encode()).decode()
+                        except (InvalidToken, OSError, ValueError):
+                            raise RuntimeError("Не удалось прочитать сохранённый ключ API. Восстановите файл .private/settings.key из копии этого тома.") from None
+                    self.overrides[name] = value
+        self.values = self._resolve(self.overrides)
+        self.listeners = [logging.getLogger(name) for name in ("uvicorn.error", "uvicorn.access", "uvicorn.asgi")]
+        self.initial_levels = [log.level for log in self.listeners]
+        self._apply(RUNTIME_KEYS)
+
+    def _cipher(self, *, create):
+        if create:
+            self.key_path.parent.mkdir(mode=0o700, exist_ok=True)
+            if not self.key_path.exists():
+                # Publish a fully written key atomically even during overlapping restarts.
+                with tempfile.NamedTemporaryFile(dir=self.key_path.parent) as staged:
+                    staged.write(Fernet.generate_key())
+                    staged.flush()
+                    os.fsync(staged.fileno())
+                    try:
+                        os.link(staged.name, self.key_path)
+                    except FileExistsError:
+                        pass
+        with os.fdopen(os.open(self.key_path, os.O_RDONLY | os.O_NOFOLLOW), "rb") as source:
+            if S_IMODE(os.fstat(source.fileno()).st_mode) != 0o600:
+                os.fchmod(source.fileno(), 0o600)
+            return Fernet(source.read())
+
+    def _resolve(self, overrides):
+        values = {}
+        for name in FIELDS:
+            value = overrides.get(name, self.external[name])
+            try:
+                values[name] = _validate(name, value) if value else DEFAULTS.get(name)
+            except ValueError:
+                # A bad external setting must not prevent the admin from correcting it in the UI.
+                values[name] = DEFAULTS.get(name)
+        return values
+
+    def snapshot(self):
+        result = {}
+        for name in FIELDS:
+            if name in self.overrides:
+                source = "override"
+            elif self.external[name]:
+                source = "external"
+            else:
+                source = "default" if name in DEFAULTS else "unset"
+            result[name] = {"source": source, "value": None if source == "external" or name in SECRETS else self.values[name]}
+        return result
+
+    @staticmethod
+    def _ace_identity(values):
+        if not values["ACE_API_URL"] or not values["ACE_API_KEY"]:
+            return None
+        return AceStep.endpoint_id(values["ACE_API_URL"])
+
+    async def update(self, changes, *, persist=None):
+        if not changes.keys() <= RUNTIME_KEYS:
+            raise ValueError("Неизвестный параметр сервисов.")
+        patch = {key: _validate(key, value) if value is not None else None for key, value in changes.items()}
+        async with self.lock:
+            overrides = dict(self.overrides)
+            for key, value in patch.items():
+                if value is None:
+                    overrides.pop(key, None)
+                else:
+                    overrides[key] = value
+            values = self._resolve(overrides)
+            changed = {key for key in FIELDS if self.values[key] != values[key]}
+            if "UVICORN_LOG_LEVEL" in patch:
+                changed.add("UVICORN_LOG_LEVEL")
+            if changed & ACE_KEYS:
+                active = self.state.queue.active_configuration()
+                identity = self._ace_identity(values)
+                pinned = (active["ace_config"] or self._ace_identity(self.values)) if active else None
+                if pinned and identity != pinned:
+                    raise HTTPException(409, "Дождитесь завершения активной генерации ACE-Step или восстановите параметры, с которыми она началась.")
+            with self.state.store.connect() as db:
+                db.execute("BEGIN IMMEDIATE")
+                for name, value in patch.items():
+                    if value is None:
+                        db.execute("DELETE FROM global_override WHERE name=?", (name,))
+                    else:
+                        if name in SECRETS:
+                            value = self._cipher(create=True).encrypt(value.encode()).decode()
+                        db.execute("INSERT OR REPLACE INTO global_override(name,value) VALUES (?,?)", (name, value))
+                if persist is not None:
+                    persist(db)
+            self.overrides = overrides
+            self.values = values
+            self._apply(changed)
+
+    def _apply(self, changed):
+        values = self.values
+        health = self.state.health
+        if changed & ACE_KEYS:
+            self.state.queue.ace = None
+            probe = None
+            url, key = values["ACE_API_URL"], values["ACE_API_KEY"]
+            if url and key:
+                self.state.queue.ace = AceStep(self.http, url, key)
+                probe = lambda: check_endpoint(self.http, url + "/v1/stats", key, "ace")
+            health.configure("ace", probe, ACE_UNSET)
+        if changed & ROUTER_KEYS:
+            self.state.llm = None
+            probe = None
+            if values["OPENROUTER_MODEL"] and values["OPENROUTER_API_KEY"]:
+                self.state.llm = OpenRouter(self.http, values["OPENROUTER_MODEL"], values["OPENROUTER_API_KEY"],
+                                            values["OPENROUTER_REASONING_EFFORT"])
+                self.state.model_error = "Проверяем модель OpenRouter."
+                probe = self.check_router
+            else:
+                self.state.model_error = ROUTER_UNSET
+            health.configure("openrouter", probe, ROUTER_UNSET)
+        if "UVICORN_LOG_LEVEL" in changed:
+            configured = self.overrides.get("UVICORN_LOG_LEVEL") or self.external["UVICORN_LOG_LEVEL"]
+            for log, initial in zip(self.listeners, self.initial_levels):
+                log.setLevel(LEVELS[values["UVICORN_LOG_LEVEL"]] if configured else initial)
+
+    async def ensure_model(self):
+        async with self.lock:
+            if self.state.llm is None:
+                raise OpenRouterError(ROUTER_UNSET)
+            if self.state.model_error:
+                try:
+                    await self.state.llm.check_model()
+                except ValueError as exc:
+                    self.state.model_error = str(exc)
+                    raise
+                self.state.model_error = None
+                logging.getLogger("uvicorn.error.panel").info("Модель OpenRouter готова к созданию черновиков.")
+
+    async def check_router(self):
+        await self.ensure_model()
+        await check_endpoint(self.http, BASE_URL + "/key", self.values["OPENROUTER_API_KEY"], "openrouter")
+
+    def close(self):
+        for log, initial in zip(self.listeners, self.initial_levels):
+            log.setLevel(initial)
+
+
+class RuntimeProxyHeaders:
+    """Uvicorn must pass the original peer address (--no-proxy-headers)."""
+
+    def __init__(self, app, state):
+        self.app = app
+        self.state = state
+        self.trusted = None
+        self.proxy = None
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] not in {"http", "websocket"}:
+            return await self.app(scope, receive, send)
+        trusted = self.state.runtime.values["FORWARDED_ALLOW_IPS"]
+        if self.trusted != trusted:
+            self.proxy = ProxyHeadersMiddleware(self.app, trusted_hosts=trusted)
+            self.trusted = trusted
+        await self.proxy(scope, receive, send)
