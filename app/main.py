@@ -14,13 +14,18 @@ from app.clients.ace_step import AceStep
 from app.clients.openrouter import BASE_URL, OpenRouter
 from app.config import Settings
 from app.health import Health, ServiceClient, check_endpoint
+from app.logs import log_startup, log_task_failure
 from app.queue import Queue
 from app.references import References
 from app.storage import Storage
 from app.web import attach_routes
 
 
+logger = logging.getLogger("uvicorn.error.panel")
+
+
 def create_app(settings: Settings | None = None, *, transport=None, poll_interval=2.5, deadline=180):
+    log_startup()
     config = settings or Settings.from_env()
 
     @asynccontextmanager
@@ -72,6 +77,7 @@ def create_app(settings: Settings | None = None, *, transport=None, poll_interva
                             state.model_error = str(exc)
                             raise
                         state.model_error = None
+                        logger.info("Модель OpenRouter готова к созданию черновиков.")
 
             async def check_router():
                 await ensure_model()
@@ -82,13 +88,16 @@ def create_app(settings: Settings | None = None, *, transport=None, poll_interva
                 "ace": lambda: check_endpoint(http, config.ace_url + "/v1/stats", config.ace_key, "ace"),
                 "openrouter": check_router,
             }
+            logger.info("Хранилище открыто. Проверяем модель OpenRouter.")
             try:
                 await ensure_model()
             except ValueError as exc:
                 health.observe("openrouter", str(exc))
-                logging.getLogger("uvicorn.error").warning("%s", exc)
+                logger.warning("%s", exc)
             worker = asyncio.create_task(state.queue.run(), name="song-queue")
             cleaner = asyncio.create_task(clean_unused_references(), name="reference-cleanup")
+            worker.add_done_callback(log_task_failure)
+            cleaner.add_done_callback(log_task_failure)
             try:
                 yield
             finally:

@@ -51,6 +51,12 @@ class PublicationTests(unittest.TestCase):
                   patch.object(publish, "is_current_push", return_value=ref_type == "tag" or head == "abc"),
                   patch.object(publish, "output", return_value="abc")):
                 publish.main()
+                builds = [call.args[0] for call in run.call_args_list if call.args[0][:2] == ["docker", "build"]]
+                if ref != "main":
+                    self.assertEqual(len(builds), 1)
+                    args = builds[0]
+                    self.assertEqual([arg for flag, arg in zip(args, args[1:]) if flag == "--build-arg"],
+                                     [f"PANEL_BUILD_VERSION={ref}", "PANEL_BUILD_COMMIT=abc"])
                 pushed = [call.args[0][2] for call in run.call_args_list if call.args[0][:2] == ["docker", "push"]]
                 self.assertEqual(pushed, [f"{image}:{tag}" for tag in expected])
                 if ref_type == "branch":

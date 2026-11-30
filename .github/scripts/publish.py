@@ -131,6 +131,7 @@ def main():
     else:
         build = "ace-panel-build"
         subprocess.run(["docker", "build", "-t", build,
+                        "--build-arg", f"PANEL_BUILD_VERSION={ref}", "--build-arg", f"PANEL_BUILD_COMMIT={head}",
                         "--label", f"org.opencontainers.image.source={env['GITHUB_SERVER_URL']}/{env['GITHUB_REPOSITORY']}",
                         "--label", f"{REVISION_LABEL}={head}", "--label", f"{VERSION_LABEL}={ref}",
                         "--label", f"{RUN_LABEL}={env['GITHUB_RUN_NUMBER']}", "."], check=True)

@@ -17,6 +17,9 @@ FROM base AS panel
 RUN useradd --system --uid 10001 --no-create-home panel \
     && install -d -o panel -g panel /data
 COPY --chmod=0555 deploy/entrypoint.sh /usr/local/bin/panel-entrypoint
+ARG PANEL_BUILD_VERSION
+ARG PANEL_BUILD_COMMIT
+ENV PANEL_BUILD_VERSION=${PANEL_BUILD_VERSION} PANEL_BUILD_COMMIT=${PANEL_BUILD_COMMIT}
 ENTRYPOINT ["/usr/local/bin/panel-entrypoint"]
 EXPOSE 8000
 CMD ["uvicorn", "app.main:create_app", "--factory", "--host", "0.0.0.0", "--port", "8000", "--workers", "1"]
