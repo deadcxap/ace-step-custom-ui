@@ -114,3 +114,33 @@ async def test_retry_attaching_a_preset_after_draft_save_fails(editor_with_file)
     await pw.expect(page.locator("#open-reference")).to_have_attribute("data-selected", "true")
     state = await (await page.request.get("/api/state")).json()
     assert [preset["id"] for preset in state["presets"]] == [state["drafts"][0]["reference_id"]]
+
+
+async def test_failed_regeneration_preserves_lyrics_edited_just_before_confirmation(studio, upstream):
+    page = studio
+    await page.locator("#request").fill("Песня для эфира")
+    await page.locator("#create-draft").click()
+    lyrics = "[Verse]\nСтример исправил этот куплет"
+    await page.locator("#brief-lyrics").fill(lyrics)
+    upstream.reject = True
+    await page.locator("#regen-draft").click()
+    await page.locator("#confirm-accept").click()
+    await pw.expect(page.locator("#error")).to_contain_text("Запрос отклонён")
+    await pw.expect(page.locator("#brief-lyrics")).to_have_value(lyrics)
+    state = await (await page.request.get("/api/state")).json()
+    assert state["drafts"][0]["brief"]["lyrics"] == lyrics
+    assert state["jobs"] == [] and not upstream.submissions
+
+
+async def test_regenerate_keeps_reference_detached_with_an_incomplete_brief(editor_with_file):
+    page = editor_with_file
+    await page.locator("#apply-reference").click()
+    await pw.expect(page.locator("#open-reference")).to_have_attribute("data-selected", "true")
+    await page.locator("#brief-bpm").fill("")
+    await page.locator("#remove-reference").click()
+    await page.locator("#regen-draft").click()
+    await page.locator("#confirm-accept").click()
+    await pw.expect(page.locator("#brief-bpm")).to_have_value("115")
+    await pw.expect(page.locator("#open-reference")).to_have_attribute("data-selected", "false")
+    state = await (await page.request.get("/api/state")).json()
+    assert state["drafts"][0]["reference_id"] is None

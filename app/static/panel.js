@@ -168,13 +168,17 @@ function persistDraft(nextReferenceId) {
   const attaching = nextReferenceId !== undefined;
   if (!id || !attaching && !readCache("studio.edit." + id) && el("save-status").textContent !== "Есть изменения") return draftWrite;
   const valid = el("brief-form").checkValidity();
-  if (!valid && !attaching) return draftWrite;
   const local = draftPayload();
   const signature = JSON.stringify(local);
   const task = draftWrite.then(async () => {
-    // An unfinished brief stays editable locally while its reference is attached.
-    const brief = valid ? local.brief : state.drafts.find(item => item.id === id)?.brief;
-    const payload = {brief, reference_id: attaching ? nextReferenceId : local.reference_id};
+    const payload = {brief: local.brief, reference_id: attaching ? nextReferenceId : local.reference_id};
+    if (!valid) {
+      const saved = state.drafts.find(item => item.id === id);
+      if (!saved) throw new Error("Черновик уже закрыт.");
+      if (!attaching && saved.reference_id === payload.reference_id) return;
+      // Keep unfinished fields in this tab while persisting a reference change.
+      payload.brief = saved.brief;
+    }
     await api(draftPath(id), "PUT", payload);
     stateVersion++;
     const original = state.drafts.find(item => item.id === id);
@@ -248,11 +252,12 @@ async function changeDraft(operation) {
   if (id !== selectedDraft) return;
   const payload = draftPayload();
   clearTimeout(saveTimer);
+  const pendingSave = operation === "regenerate" ? persistDraft() : draftWrite;
   setDraftBusy(true);
   el("save-status").textContent = operation === "regenerate" ? "Готовим новый вариант…" : "Сохраняем…";
   message("error");
   try {
-    await draftWrite;
+    await pendingSave;
     let replacement = null;
     if (operation === "approve") await api(draftPath(id) + "/approve", "POST", payload);
     if (operation === "discard") await api(draftPath(id), "DELETE");
