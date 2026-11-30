@@ -347,6 +347,17 @@ async def test_legacy_history_migrates_and_measures_saved_tracks_once(tmp_path, 
     assert await restarted.history_detail("removed") is None
 
 
+def test_variant_opens_legacy_draft_with_only_section_tags(tmp_path):
+    queue = Queue(tmp_path, Generator())
+    queue.enqueue("legacy", "Без слов", BRIEF)
+    legacy = {**BRIEF, "lyrics": "[Instrumental]"}
+    with queue._db() as db:
+        db.execute("UPDATE jobs SET status='ready', brief=? WHERE id='legacy'", (json.dumps(legacy),))
+    with queue.variant_source("legacy") as (_, brief, _, _):
+        assert brief["lyrics"] == "[Instrumental]"
+        assert brief["instrumental"] is False
+
+
 async def test_uncertain_ack_is_not_retried_and_unreachable_is_visible(tmp_path, monkeypatch):
     now = 1000.0
     monkeypatch.setattr(queue_module, "time", SimpleNamespace(time=lambda: now))

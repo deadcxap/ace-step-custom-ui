@@ -15,7 +15,7 @@ from pathlib import Path
 from mutagen import MutagenError
 from mutagen.mp3 import MPEGInfo
 
-from app.briefs import Brief
+from app.briefs import EditableBrief
 from app.clients.ace_step import AceError, AceStep, SubmissionUncertain, generation_payload
 
 
@@ -223,7 +223,7 @@ class Queue:
                 yield None
                 return
             try:
-                brief = Brief.model_validate_json(row["brief"]).model_dump()
+                brief = EditableBrief.model_validate_json(row["brief"]).model_dump()
             except ValueError:
                 raise ValueError("Не удалось восстановить поля утверждённого черновика.") from None
             yield row["request"], brief, clip, bool(row["clip"] and clip is None)
