@@ -19,6 +19,9 @@ remote ACE-Step server; the app is only the control panel.
 6. The app shows queue position, then a progress bar with both the percentage
    and the current stage in Russian. When the file is ready, play the configured
    notification sound once. The streamer starts playback manually by default.
+   If several songs finish while the panel is open, keep them in completion
+   order. Wait for Play between songs in manual mode. A new completion must
+   preserve the current track while it is playing, paused or waiting for Play.
    The sound and automatic playback can be changed in settings.
 7. Keep the audio and history across logins and container restarts until the
    streamer deletes an individual result or explicitly clears the entire history.

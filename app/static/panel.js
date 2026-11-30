@@ -96,8 +96,8 @@ let refreshing = 0;
 let stateVersion = 0;
 let knownReady = null;
 let playerId = null;
-let stagedForManual = false;
-let autoQueue = [];
+let stagedTrack = null; // "ready" or "history" until the streamer starts playback.
+let waitingTracks = [];
 let audioContext;
 
 const encoded = (id) => encodeURIComponent(id);
@@ -366,11 +366,10 @@ function unlockAudio() {
 }
 document.addEventListener("pointerdown", unlockAudio, {once: true});
 document.addEventListener("keydown", unlockAudio, {once: true});
-async function playSignal(name, test = false) {
+async function playSignal(name) {
   if (name === "off") return;
   const ctx = audioEngine();
-  if (test && ctx.state !== "running") await ctx.resume();
-  if (ctx.state !== "running") return;
+  if (ctx.state !== "running") await ctx.resume();
   const notes = name === "bell" ? [880] : [587.33, 783.99];
   notes.forEach((hz, i) => {
     const note = ctx.createOscillator(), gain = ctx.createGain();
@@ -385,16 +384,16 @@ async function playSignal(name, test = false) {
   });
 }
 let startingPlayback = false;
-function selectTrack(job) {
+function selectTrack(job, staged = null) {
   playerId = job.id;
+  stagedTrack = staged;
   el("player-title").textContent = job.request;
   el("player").src = audioPath(job.id);
   el("player-status").textContent = "";
 }
 async function playJob(job) {
-  autoQueue = autoQueue.filter(id => id !== job.id);
+  waitingTracks = waitingTracks.filter(id => id !== job.id);
   selectTrack(job);
-  stagedForManual = false;
   startingPlayback = true;
   try { await el("player").play(); }
   catch (error) {
@@ -403,37 +402,45 @@ async function playJob(job) {
   } finally { startingPlayback = false; }
 }
 function nextSong() {
-  const id = autoQueue.shift();
+  const id = waitingTracks.shift();
   const job = state.jobs.find(item => item.id === id && item.status === "ready");
-  if (job) playJob(job);
+  if (!job) return;
+  if (state.settings.autoplay) playJob(job);
+  else selectTrack(job, "ready");
 }
 function handleReady() {
   const ready = state.jobs.filter(job => job.status === "ready").sort((a,b) => a.ready_at - b.ready_at);
   const ids = new Set(ready.map(item => item.id));
-  const fresh = knownReady === null ? [] : ready.filter(job => !knownReady.has(job.id));
+  // After a reload, only announce jobs this tab was waiting for.
+  const pending = knownReady === null ? readCache("studio.pendingJobs") : null;
+  const fresh = knownReady === null
+    ? ready.filter(job => Array.isArray(pending) && pending.includes(job.id))
+    : ready.filter(job => !knownReady.has(job.id));
   knownReady = ids;
+  const activeIds = state.jobs.filter(active).map(job => job.id);
+  cache("studio.pendingJobs", activeIds.length ? activeIds : null);
   const player = el("player");
   if (playerId && !ids.has(playerId)) {
     player.pause(); player.removeAttribute("src"); player.load(); playerId = null;
+    stagedTrack = null;
     el("player-title").textContent = "Трек не выбран"; el("player-status").textContent = "";
   }
-  autoQueue = autoQueue.filter(id => ids.has(id));
+  waitingTracks = waitingTracks.filter(id => ids.has(id));
   for (const job of fresh) {
     playSignal(state.settings.sound).catch(() => {});
-    if (state.settings.autoplay) autoQueue.push(job.id);
+    waitingTracks.push(job.id);
   }
-  if (!state.settings.autoplay) {
-    autoQueue = [];
-    const latest = fresh.at(-1) || (!playerId && ready.at(-1));
-    if (latest && (!playerId || player.ended || stagedForManual)) {
-      selectTrack(latest);
-      stagedForManual = true;
-    }
+  if (startingPlayback) return;
+  if (state.settings.autoplay && stagedTrack === "ready") {
+    playJob(ready.find(job => job.id === playerId));
+  } else if (waitingTracks.length && (!playerId || player.ended || stagedTrack === "history")) {
+    nextSong();
+  } else if (!playerId && !state.settings.autoplay && ready.length) {
+    selectTrack(ready.at(-1), "history");
   }
-  if (autoQueue.length && !startingPlayback && (!playerId || player.ended || stagedForManual)) nextSong();
 }
 el("player").addEventListener("ended", nextSong);
-el("player").addEventListener("play", () => { stagedForManual = false; el("player").closest("section").classList.add("playing"); el("player-status").textContent = ""; });
+el("player").addEventListener("play", () => { stagedTrack = null; el("player").closest("section").classList.add("playing"); el("player-status").textContent = ""; });
 el("player").addEventListener("pause", () => el("player").closest("section").classList.remove("playing"));
 el("player").addEventListener("ended", () => el("player").closest("section").classList.remove("playing"));
 let settingsAtOpen;
@@ -444,7 +451,7 @@ el("open-settings").addEventListener("click", () => {
   message("settings-error");
   el("settings-dialog").showModal();
 });
-el("test-sound").addEventListener("click", () => playSignal(el("setting-sound").value, true).catch(error => report(error,"settings-error")));
+el("test-sound").addEventListener("click", () => playSignal(el("setting-sound").value).catch(error => report(error,"settings-error")));
 el("settings-form").addEventListener("submit", async event => {
   event.preventDefault();
   const fields = el("settings-fields");
