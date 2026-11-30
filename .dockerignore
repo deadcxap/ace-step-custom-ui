@@ -4,6 +4,8 @@
 !app/**
 !docs/
 !docs/song_brief_prompt.md
+!deploy/
+!deploy/entrypoint.sh
 !tests/
 !tests/**
 **/__pycache__/

@@ -47,6 +47,11 @@ jobs:
         run: |
           docker build --target test -t ace-panel-tests .
           docker run --rm --network none ace-panel-tests
+      - name: Check production data access on Docker and Unraid
+        if: github.event_name != 'workflow_dispatch' || hashFiles('.github/scripts/check-runtime.sh') != ''
+        run: |
+          docker build --target panel -t ace-panel-runtime-test .
+          bash .github/scripts/check-runtime.sh ace-panel-runtime-test
 
   branch:
     if: github.event_name == 'push' && github.ref_type == 'branch'

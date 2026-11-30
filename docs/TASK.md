@@ -62,7 +62,9 @@ settings page will also cover Twitch configuration and admin user management
   the image. Compose, the deployment docs and an optional Unraid XML template
   use the same tagged GHCR image. Compose reads settings from `.env`. Unraid
   exposes the same settings as editable container variables and masks both
-  API keys and the admin password in the form. The public deployment guide is for Docker.
+  API keys and the admin password in the form. On Unraid the service uses the
+  native `nobody:users` identity (99:100) and preserves the ownership and mode
+  of the host data directory. The public deployment guide is for Docker.
 - `ACE_API_KEY` and `OPENROUTER_API_KEY` stay on the backend. The browser
   never talks to ACE-Step or OpenRouter directly; audio is proxied.
 - The OpenRouter model is set by the `OPENROUTER_MODEL` environment variable.

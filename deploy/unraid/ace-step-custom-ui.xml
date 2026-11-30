@@ -8,7 +8,7 @@
   <Project>https://github.com/deadcxap/ace-step-custom-ui</Project>
   <WebUI>http://[IP]:[PORT:8000]/</WebUI>
   <Config Name="Порт панели" Target="8000" Default="8000" Mode="tcp" Description="Порт для доступа к панели." Type="Port" Display="always" Required="true" Mask="false">8000</Config>
-  <Config Name="Данные панели" Target="/data" Default="/mnt/user/appdata/ace-step-custom-ui/data" Mode="rw" Description="База данных, история треков и аудиореференсы." Type="Path" Display="always" Required="true" Mask="false">/mnt/user/appdata/ace-step-custom-ui/data</Config>
+  <Config Name="Данные панели" Target="/data" Default="/mnt/user/appdata/ace-step-custom-ui/data" Mode="rw" Description="База данных, треки и аудиореференсы. Панель работает от nobody:users (99:100). Подходит штатный каталог Unraid с правами 0755." Type="Path" Display="always" Required="true" Mask="false">/mnt/user/appdata/ace-step-custom-ui/data</Config>
   <Config Name="Адрес ACE-Step" Target="ACE_API_URL" Default="" Mode="" Description="Адрес сервера ACE-Step с портом, доступный из контейнера." Type="Variable" Display="always" Required="true" Mask="false"/>
   <Config Name="Ключ API ACE-Step" Target="ACE_API_KEY" Default="" Mode="" Description="Ключ для доступа к серверу ACE-Step." Type="Variable" Display="always" Required="true" Mask="true"/>
   <Config Name="Ключ API OpenRouter" Target="OPENROUTER_API_KEY" Default="" Mode="" Description="Ключ OpenRouter для подготовки черновиков." Type="Variable" Display="always" Required="true" Mask="true"/>

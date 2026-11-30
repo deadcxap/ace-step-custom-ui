@@ -1,6 +1,7 @@
 services:
   panel:
     image: ghcr.io/deadcxap/ace-step-custom-ui:latest
+    user: panel
     env_file:
       - .env
     ports:
