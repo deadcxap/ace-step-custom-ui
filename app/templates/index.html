@@ -44,6 +44,7 @@
             <p id="duration-hint" class="hint">Оставьте длину пустой, чтобы ACE-Step подобрал её по тексту песни.</p>
             <label>Текст песни<textarea id="brief-lyrics" rows="9" maxlength="20000" required></textarea></label>
             <div class="reference-row"><button type="button" id="open-reference" aria-haspopup="dialog" aria-controls="reference-dialog">Аудиореференс</button><span class="hint" id="ref-label" hidden></span><button type="button" id="remove-reference" class="text-btn" hidden>Убрать</button></div>
+            <p id="missing-reference" class="hint" hidden>Исходный фрагмент недоступен. Прикрепите аудиореференс заново или продолжите без него.</p>
             <div class="actions"><button class="primary" id="approve-draft" type="submit">Подтвердить и в очередь</button>
               <button type="button" id="regen-draft">Пересоздать</button><button type="button" id="discard-draft" class="text-btn">Отбросить</button></div>
           </fieldset></form>

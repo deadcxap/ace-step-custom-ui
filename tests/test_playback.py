@@ -217,6 +217,25 @@ async def test_history_keeps_open_entry_and_focus_while_job_finishes(studio, ups
     await pw.expect(row.locator("details")).to_have_attribute("open", "")
 
 
+async def test_history_variant_opens_editable_copy_without_ordering_audio(studio, upstream):
+    page = studio
+    upstream.held_tasks.add(1)
+    await submit_song(page, "Разные припевы", "[Chorus]\nПервый")
+    original = page.locator(".history-row").first
+    await original.get_by_role("button", name="Ещё вариант").click()
+    await pw.expect(page.locator("#brief-lyrics")).to_have_value("[Chorus]\nПервый")
+    assert upstream.drafts == 1
+    await pw.expect(page.locator("#history-count")).to_have_text("1")
+    await page.locator("#brief-lyrics").fill("[Chorus]\nДругой")
+    await page.locator("#approve-draft").click()
+    await pw.expect(page.locator("#history-count")).to_have_text("2")
+    assert upstream.drafts == 1
+    rows = page.locator(".history-row")
+    for index, lyrics in enumerate(("[Chorus]\nДругой", "[Chorus]\nПервый")):
+        await rows.nth(index).locator("summary").click()
+        await pw.expect(rows.nth(index).locator(".song-text").last).to_have_text(lyrics)
+
+
 async def test_player_keeps_lyrics_collapsed_across_songs(studio):
     page = studio
     await submit_song(page, "Первый трек", "[Verse]\nПервый куплет")

@@ -131,6 +131,8 @@ function renderRefLabel() {
   el("ref-label").textContent = preset?.name || "";
   el("ref-label").hidden = !preset?.name;
   el("remove-reference").hidden = !referenceId;
+  const draft = state.drafts.find(item => item.id === selectedDraft);
+  el("missing-reference").hidden = !draft?.missing_reference || Boolean(referenceId);
 }
 const briefFields = ["style", "bpm", "time", "duration", "lyrics", "language"];
 function displayDraft(draft) {
@@ -188,7 +190,10 @@ function persistDraft(nextReferenceId) {
     await api(draftPath(id), "PUT", payload);
     stateVersion++;
     const original = state.drafts.find(item => item.id === id);
-    if (original) Object.assign(original, payload);
+    if (original) {
+      Object.assign(original, payload);
+      if (payload.reference_id) original.missing_reference = false;
+    }
     const latest = readCache("studio.edit." + id);
     if (valid && latest && JSON.stringify(latest) === signature) cache("studio.edit." + id, null);
     else if (attaching && latest) cache("studio.edit." + id, {...latest, reference_id: nextReferenceId});
@@ -227,6 +232,12 @@ function setDraftBusy(busy) {
 }
 el("request").value = readCache("studio.request") || "";
 el("request").addEventListener("input", () => cache("studio.request", el("request").value));
+function selectNewDraft(draft) {
+  stateVersion++;
+  state.drafts = [draft, ...state.drafts.filter(item => item.id !== draft.id)];
+  displayDraft(draft);
+  renderDraftList();
+}
 el("request-form").addEventListener("submit", async event => {
   event.preventDefault();
   const request = el("request").value.trim();
@@ -238,10 +249,7 @@ el("request-form").addEventListener("submit", async event => {
   try {
     const draft = await api("/api/drafts", "POST", {request});
     await persistDraft();
-    stateVersion++;
-    state.drafts = [draft, ...state.drafts.filter(item => item.id !== draft.id)];
-    displayDraft(draft);
-    renderDraftList();
+    selectNewDraft(draft);
     if (el("request").value.trim() === request) {
       el("request").value = ""; cache("studio.request", null);
     }
@@ -250,6 +258,20 @@ el("request-form").addEventListener("submit", async event => {
   } catch (error) { report(error); }
   finally { creating = false; el("create-draft").disabled = draftBusy; el("request-status").textContent = ""; }
 });
+async function createVariant(id) {
+  if (draftBusy || creating) return;
+  const save = persistDraft();
+  setDraftBusy(true);
+  try {
+    await save;
+    const draft = await api(historyPath(id) + "/variant", "POST");
+    selectNewDraft(draft);
+    await refresh();
+  } finally {
+    setDraftBusy(false);
+  }
+  el("brief-style").focus();
+}
 async function changeDraft(operation) {
   if (!selectedDraft || draftBusy) return;
   const id = selectedDraft;
@@ -390,6 +412,19 @@ async function showHistoryDetail(job, content) {
   }
 }
 
+function labelHistoryIcon(control, name, label) {
+  control.title = label;
+  control.setAttribute("aria-label", label);
+  control.classList.add("history-icon");
+  const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+  svg.setAttribute("aria-hidden", "true");
+  const use = document.createElementNS(svg.namespaceURI, "use");
+  use.setAttribute("href", "/static/history-icons.svg#" + name);
+  svg.append(use);
+  control.replaceChildren(svg);
+  return control;
+}
+
 function createHistoryRow(job) {
   const row = dom("article", "history-row");
   row.dataset.id = job.id;
@@ -404,9 +439,12 @@ function createHistoryRow(job) {
   const listen = action("Слушать", "history-listen", () => playJob(job));
   const download = dom("a", "button-link history-download", "Скачать");
   download.href = audioPath(job.id) + "?download=true";
-  actions.append(listen, download, action("Удалить", "text-btn danger history-delete", async () => {
+  const variant = action("Ещё вариант", "history-variant", () => createVariant(job.id));
+  const remove = action("Удалить", "danger history-delete", async () => {
     await api(historyPath(job.id), "DELETE"); await refresh();
-  }, ["Удалить запись из истории?", job.request, "Удалить"]));
+  }, ["Удалить запись из истории?", job.request, "Удалить"]);
+  actions.append(labelHistoryIcon(listen, "play", "Слушать"), labelHistoryIcon(download, "download", "Скачать"),
+                 labelHistoryIcon(variant, "repeat", "Ещё вариант"), labelHistoryIcon(remove, "delete", "Удалить"));
   const details = dom("details", "history-details");
   const content = dom("div", "history-content");
   details.append(dom("summary", "", "Параметры ACE-Step"), content);
