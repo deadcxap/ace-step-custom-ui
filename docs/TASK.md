@@ -5,7 +5,7 @@ A streamer takes song requests from chat during a stream. She types or pastes
 a request, the app turns it into a song and plays it. Generation runs on a
 remote ACE-Step server; the app is only the control panel.
 
-The [v1.5.0 plan](v1.5.0/PLAN.md) covers the next changes to history, song variants and the draft editor.
+The [v1.5.0 plan](v1.5.0/PLAN.md) covers history, song variants, the draft editor and instrumental tracks. OpenRouter will suggest vocal or instrumental mode from the request. The streamer can change it before approval.
 
 ## User flow (v1)
 1. The streamer logs in as the administrator configured through the container environment.
