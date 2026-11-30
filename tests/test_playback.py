@@ -84,6 +84,60 @@ async def test_manual_playback_keeps_three_completions_in_order_across_mode_chan
     assert await page.evaluate("heard") == {"notes": [880, 880, 880], "tracks": ["Первая", "Первая", "Вторая"]}
 
 
+async def test_autoplay_notifies_and_starts_new_song_when_previous_song_is_paused(studio, upstream):
+    page = studio
+    upstream.held_tasks.add(2)
+    await configure_audio(page, "bell", True)
+    player = page.locator("#player")
+    await player.evaluate("p => {p.defaultPlaybackRate = 0.25; p.playbackRate = 0.25}")
+    await submit_song(page, "Прошлый трек")
+    await page.wait_for_function("document.querySelector('#player').currentTime > 0", timeout=10000)
+    await player.evaluate("p => p.pause()")
+    assert await player.evaluate("p => p.paused && !p.ended")
+    await page.evaluate(AUDIO_OBSERVER)
+
+    await page.evaluate("audioEngine().suspend()")
+    await page.locator("#player-title").click()
+    await page.wait_for_function("audioEngine().state === 'running'")
+    await submit_song(page, "Новая песня")
+    upstream.held_tasks.remove(2)
+    await page.wait_for_function("heard.notes.length > 0", timeout=10000)
+    await page.wait_for_function("heard.tracks.includes('Новая песня')", timeout=5000)
+    await pw.expect(page.locator("#ready-notice")).to_have_text("Готов трек «Новая песня».")
+    assert await page.evaluate("heard") == {"notes": [880], "tracks": ["Новая песня"]}
+
+
+async def test_autoplay_keeps_pause_until_new_completion_then_plays_oldest_waiting(studio, upstream):
+    page = studio
+    upstream.held_tasks.add(3)
+    await configure_audio(page, "bell", True)
+    await page.evaluate(AUDIO_OBSERVER)
+    player = page.locator("#player")
+    await player.evaluate("p => { p.loop = true; }")
+    await submit_song(page, "Играет")
+    await page.wait_for_function("heard.tracks.length === 1", timeout=10000)
+    await submit_song(page, "Первая в очереди")
+    await pw.expect(page.locator("#ready-notice")).to_have_text("Готов трек «Первая в очереди».", timeout=10000)
+    await player.evaluate("p => p.pause()")
+    await submit_song(page, "Вторая в очереди")
+    await page.evaluate("refresh()")
+    assert await player.evaluate("p => p.paused")
+    assert await page.evaluate("heard.tracks") == ["Играет"]
+
+    # A browser can deny Web Audio while allowing the native player to run.
+    await page.evaluate("""async () => {
+        const context = audioEngine();
+        await context.suspend();
+        context.resume = async () => { throw new DOMException("Sound blocked", "NotAllowedError"); };
+    }""")
+    upstream.held_tasks.remove(3)
+    notice = page.locator("#ready-notice")
+    await pw.expect(notice).to_have_text("Готов трек «Вторая в очереди».", timeout=10000)
+    await pw.expect(notice).to_be_visible()
+    await page.wait_for_function("heard.tracks.length === 2")
+    assert await page.evaluate("heard") == {"notes": [880, 880], "tracks": ["Играет", "Первая в очереди"]}
+
+
 async def test_autoplay_preserves_fifo_when_completion_times_go_backwards(studio):
     page = studio
     await configure_audio(page, "off", True)
@@ -133,6 +187,7 @@ async def test_reload_recovers_a_completion_without_replaying_history(studio, up
     # A second reload sees the same completed job as history.
     await page.reload()
     await pw.expect(page.locator("#history-count")).to_have_text("1")
+    await pw.expect(page.locator("#ready-notice")).to_be_hidden()
     await pw.expect(page.locator("#player")).not_to_have_attribute("src", re.compile(".+"))
     assert await page.evaluate("heard") == {"notes": [], "tracks": []}
 

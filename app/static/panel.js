@@ -96,7 +96,7 @@ let refreshing = 0;
 let stateVersion = 0;
 let knownReady = null;
 let playerId = null;
-let stagedTrack = null; // "ready" or "history" until the streamer starts playback.
+let stagedTrack = null; // "ready", "history" or "requested" until playback starts.
 let waitingTracks = [];
 let audioContext;
 const historyDetails = new Map();
@@ -520,17 +520,17 @@ el("clear-history").addEventListener("click", async () => {
 function audioEngine() {
   const AudioClass = window.AudioContext || window.webkitAudioContext;
   if (!AudioClass) throw new Error("Браузер не поддерживает обработку звука.");
-  if (!audioContext) audioContext = new AudioClass();
+  if (!audioContext || audioContext.state === "closed") audioContext = new AudioClass();
   return audioContext;
 }
 function unlockAudio() {
   try {
     const context = audioEngine();
-    if (context.state === "suspended") context.resume().catch(() => {});
+    if (context.state !== "running") context.resume().catch(() => {});
   } catch { /* Native audio playback remains available. */ }
 }
-document.addEventListener("pointerdown", unlockAudio, {once: true});
-document.addEventListener("keydown", unlockAudio, {once: true});
+document.addEventListener("click", unlockAudio, {capture: true});
+document.addEventListener("keydown", unlockAudio, {capture: true});
 async function playSignal(name) {
   if (name === "off") return;
   const ctx = audioEngine();
@@ -567,7 +567,7 @@ async function showPlayerLyrics(id) {
   }
 }
 
-function selectTrack(job, staged = null) {
+function selectTrack(job, staged) {
   playerId = job.id;
   stagedTrack = staged;
   el("player-title").textContent = job.request;
@@ -583,7 +583,7 @@ function selectTrack(job, staged = null) {
 }
 async function playJob(job) {
   waitingTracks = waitingTracks.filter(id => id !== job.id);
-  selectTrack(job);
+  selectTrack(job, "requested");
   startingPlayback = true;
   try { await el("player").play(); }
   catch (error) {
@@ -620,14 +620,23 @@ function handleReady() {
     el("player-lyrics-content").replaceChildren();
   }
   waitingTracks = waitingTracks.filter(id => ids.has(id));
+  const notice = el("ready-notice");
+  if (fresh.length) {
+    const latest = fresh.at(-1);
+    notice.dataset.id = latest.id;
+    message("ready-notice", `Готов трек «${latest.request}».`);
+  } else if (!notice.hidden && !ids.has(notice.dataset.id)) {
+    message("ready-notice");
+  }
   for (const job of fresh) {
     playSignal(state.settings.sound).catch(() => {});
     waitingTracks.push(job.id);
   }
   if (startingPlayback) return;
+  const replacePaused = state.settings.autoplay && fresh.length > 0 && player.paused && stagedTrack === null;
   if (state.settings.autoplay && stagedTrack === "ready") {
     playJob(ready.find(job => job.id === playerId));
-  } else if (waitingTracks.length && (!playerId || player.ended || stagedTrack === "history")) {
+  } else if (waitingTracks.length && (!playerId || player.ended || stagedTrack === "history" || replacePaused)) {
     nextSong();
   } else if (!playerId && !state.settings.autoplay && ready.length) {
     selectTrack(ready.at(-1), "history");
