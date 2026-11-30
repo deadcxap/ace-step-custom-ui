@@ -91,18 +91,15 @@ def attach_routes(app: FastAPI):
     @app.get("/api/state")
     async def current_state():
         return {"drafts": state.store.drafts(), "jobs": state.queue.state(), "presets": state.refs.presets(),
-                "settings": state.store.settings(), "model_error": state.model_error}
+                "settings": state.store.settings(), "model_error": state.model_error,
+                "health": state.health.snapshot()}
+
+    @app.get("/api/health")
+    async def service_health():
+        return state.health.snapshot()
 
     async def generate(text):
-        if state.model_error:
-            async with state.model_lock:
-                if state.model_error:
-                    try:
-                        await state.llm.check_model()
-                    except ValueError as exc:
-                        state.model_error = str(exc)
-                        raise
-                    state.model_error = None
+        await state.ensure_model()
         return (await state.llm.generate(text)).model_dump()
 
     def draft_or_404(key):

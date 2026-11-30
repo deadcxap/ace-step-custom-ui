@@ -33,6 +33,8 @@ class FakeServices:
 
     def handle(self, request):
         path = request.url.path
+        if path == "/api/v1/key":
+            return httpx.Response(200, json={"data": {"label": "demo"}})
         if path.startswith("/api/v1/models/") and path.endswith("/endpoints"):
             params = ["structured_outputs"] if self.supported else []
             return httpx.Response(200, json={"data": {"endpoints": [{"supported_parameters": params}]}})

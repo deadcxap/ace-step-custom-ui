@@ -17,6 +17,7 @@ function report(error, target = "error") {
 }
 async function api(path, method = "GET", data) {
   const options = {method, credentials: "same-origin", cache: "no-store"};
+  if (path === "/api/state") options.signal = AbortSignal.timeout(5000);
   if (data instanceof FormData) options.body = data;
   else if (data !== undefined) {
     options.headers = {"Content-Type": "application/json"};
@@ -413,23 +414,98 @@ for (const button of document.querySelectorAll("[data-close]")) {
   button.addEventListener("click", () => el(button.dataset.close).close());
 }
 
+const serviceNames = {app: "Панель в Docker", ace: "ACE-Step", openrouter: "OpenRouter"};
+const statusText = {green: "Доступен", yellow: "Проверяем связь", red: "Недоступен"};
+let panelFailures = 0;
+let lastPanelSuccess = null;
+
+function worstStatus(colors) {
+  if (colors.includes("red")) return "red";
+  return colors.includes("yellow") ? "yellow" : "green";
+}
+
+function renderConnection() {
+  const services = state.health?.services || {};
+  const app = {...services.app, last_success: lastPanelSuccess, failures: panelFailures || services.app?.failures || 0};
+  const browserStatus = panelFailures >= 4 ? "red" : (panelFailures || !lastPanelSuccess ? "yellow" : "green");
+  app.status = worstStatus([services.app?.status || "green", browserStatus]);
+  if (panelFailures) app.detail = "Браузер не получил состояние панели.";
+  const values = {app, ace: services.ace, openrouter: services.openrouter};
+  const colors = Object.values(values).map(service => service?.status || "yellow");
+  const overall = worstStatus(colors);
+  const summary = {green: "все доступны", yellow: "идёт проверка связи", red: "есть недоступные сервисы"};
+  const indicator = el("connection");
+  indicator.dataset.health = overall;
+  indicator.setAttribute("aria-label", "Состояние сервисов — " + summary[overall]);
+
+  if (!healthPopover.matches(":popover-open")) return;
+  const rows = Object.entries(serviceNames).map(([key, name]) => {
+    const service = values[key];
+    const color = service?.status || "yellow";
+    const row = dom("li", "health-row");
+    row.dataset.health = color;
+    const dot = dom("span", "health-dot");
+    dot.setAttribute("aria-hidden", "true");
+    const lines = dom("div", "health-lines");
+    const heading = dom("div", "health-service-name", name);
+    const failures = service?.failures || 0;
+    const label = (key === "app" && color !== "yellow") ?
+      (color === "green" ? "Доступна" : "Недоступна") : statusText[color];
+    heading.append(dom("span", "health-label", label));
+    lines.append(heading);
+    if (service?.detail && failures) lines.append(dom("p", "meta", service.detail));
+    const facts = [];
+    if (service?.last_success) {
+      const time = new Date(service.last_success * 1000).toLocaleTimeString("ru");
+      facts.push("Последний ответ в " + time);
+    }
+    if (failures) facts.push("Неудачных проверок подряд — " + failures);
+    if (facts.length) lines.append(dom("p", "meta", facts.join(" · ")));
+    row.append(dot, lines);
+    return row;
+  });
+  el("health-services").replaceChildren(...rows);
+  el("health-stale").hidden = panelFailures === 0 || !lastPanelSuccess;
+  positionHealthPopover();
+}
+const healthPopover = el("health-popover");
+function positionHealthPopover(event) {
+  if (!healthPopover.matches(":popover-open") && event?.newState !== "open") return;
+  const anchor = el("connection").getBoundingClientRect();
+  const spaceBelow = window.innerHeight - anchor.bottom;
+  const above = spaceBelow < healthPopover.scrollHeight + 12 && anchor.top > spaceBelow;
+  healthPopover.style.right = Math.max(8, document.documentElement.clientWidth - anchor.right) + "px";
+  healthPopover.style.top = above ? "auto" : (anchor.bottom + 4) + "px";
+  healthPopover.style.bottom = above ? (window.innerHeight - anchor.top + 4) + "px" : "auto";
+  healthPopover.style.maxHeight = Math.max(0, (above ? anchor.top : spaceBelow) - 12) + "px";
+}
+healthPopover.addEventListener("beforetoggle", positionHealthPopover);
+healthPopover.addEventListener("toggle", renderConnection);
+window.addEventListener("resize", positionHealthPopover);
+window.addEventListener("scroll", positionHealthPopover, {passive: true});
+
 async function refresh() {
   const sequence = ++refreshing, version = stateVersion;
+  let latest;
   try {
-    const latest = await api("/api/state");
-    if (sequence !== refreshing || version !== stateVersion) return;
-    state = latest;
-    const connection = el("connection");
-    connection.textContent = "Панель на связи"; connection.className = "connection online";
-    message("model-error", state.model_error || "");
-    el("create-draft").disabled = creating || draftBusy;
-    el("regen-draft").disabled = draftBusy;
-    renderDraftList(); renderJobs(); handleReady();
-  } catch (error) {
+    latest = await api("/api/state");
+    if (!latest || !Array.isArray(latest.jobs)) throw new Error("Не удалось прочитать состояние панели.");
+  } catch {
     if (sequence !== refreshing) return;
-    el("connection").textContent = "Нет связи с панелью"; el("connection").className = "connection offline";
-    if (!knownReady) report(error);
+    panelFailures++;
+    renderConnection();
+    return;
   }
+  if (sequence !== refreshing) return;
+  panelFailures = 0;
+  lastPanelSuccess = Date.now() / 1000;
+  if (version !== stateVersion) { renderConnection(); return; }
+  state = latest;
+  renderConnection();
+  message("model-error", state.model_error || "");
+  el("create-draft").disabled = creating || draftBusy;
+  el("regen-draft").disabled = draftBusy;
+  renderDraftList(); renderJobs(); handleReady();
 }
 async function poll() {
   await refresh();

@@ -41,6 +41,11 @@ settings page will also cover Twitch configuration and admin user management
 ## Requirements
 - UI language: Russian. Simple controls; it is used during a live
   stream with one hand on other things.
+- A single status light opens a nonmodal popover next to the light with the
+  availability of the panel, ACE-Step and OpenRouter. The first three consecutive
+  failures turn the affected service yellow and the fourth turns it red. The
+  light shows the worst service status. Share lightweight upstream checks across
+  connected browsers and use ordinary API traffic as evidence of availability.
 - Final deployment: one Docker container behind a reverse proxy (HTTPS and
   the domain are handled outside the app). GitHub Actions builds and publishes
   the image. Compose, the deployment docs and an optional Unraid XML template

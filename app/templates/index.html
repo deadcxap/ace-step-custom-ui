@@ -10,7 +10,14 @@
       <form method="post" action="/logout"><button class="nav-btn" type="submit">Выйти</button></form></nav>
   </div></header>
   <main class="shell">
-    <div class="page-title"><h1>Пульт эфира</h1><span class="connection" id="connection" role="status">Подключение…</span></div>
+    <div class="page-title"><h1>Пульт эфира</h1>
+      <button class="health-button" id="connection" type="button" data-health="yellow" aria-label="Состояние сервисов — проверяем связь" popovertarget="health-popover"><span class="health-dot" aria-hidden="true"></span></button>
+      <section id="health-popover" popover="auto" aria-labelledby="health-heading">
+        <h2 id="health-heading">Состояние сервисов</h2>
+        <ul id="health-services" class="health-services"></ul>
+        <p id="health-stale" class="hint" hidden>Для ACE-Step и OpenRouter показаны последние данные, полученные от панели.</p>
+      </section>
+    </div>
     <p class="notice error" id="model-error" role="alert" hidden></p>
     <p class="notice error" id="error" role="alert" hidden></p>
     <div class="workspace">

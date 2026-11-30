@@ -40,9 +40,25 @@ fieldset { border: 0; margin: 0; padding: 0; min-width: 0; }
 .page-title { margin: 2.8rem 0 1.65rem; flex-wrap: wrap; }
 h1 { font-size: clamp(2.15rem,4vw,3.75rem); line-height: 1; letter-spacing: -.065em; font-weight: 710; }
 h2 { font-size: clamp(1.16rem,2vw,1.48rem); line-height: 1.2; font-weight: 675; letter-spacing: -.035em; }
-.connection { display: flex; align-items: center; gap: .55rem; color: var(--muted); font-size: .8rem; }
-.connection::before { content: ""; width: .48rem; height: .48rem; background: var(--accent); border-radius: 50%; }
-.connection.online::before { background: var(--green); } .connection.offline::before { background: var(--danger); }
+.health-button { display: grid; place-items: center; width: 44px; height: 44px; margin-inline-start: auto; padding: 0; border: 0; border-radius: 50%; background: transparent; }
+.health-button:hover { background: var(--panel); }
+[data-health="green"] { --signal: #8fdfa4; }
+[data-health="yellow"] { --signal: #f3c96b; }
+[data-health="red"] { --signal: #ff9184; }
+.health-dot { display: inline-block; flex: none; width: .67rem; height: .67rem; background: var(--signal); border-radius: 50%; }
+.health-button .health-dot { box-shadow: 0 0 4px var(--signal), 0 0 11px color-mix(in srgb,var(--signal) 45%,transparent); }
+#health-popover { position: fixed; inset: auto; margin: 0; width: min(19rem, calc(100vw - 2rem)); overflow: auto; padding: .9rem 1rem; border: 1px solid #535d55; border-radius: .65rem; background: var(--panel); color: var(--text); box-shadow: 0 .45rem 1.4rem #0006; }
+#health-heading { margin-bottom: .35rem; font-size: 1rem; }
+.health-services { list-style: none; margin: 0; padding: 0; }
+.health-row { display: flex; align-items: flex-start; gap: .6rem; padding: .58rem 0; }
+.health-row:last-child { padding-bottom: 0; }
+#health-stale { margin-top: .65rem; }
+.health-row + .health-row { border-top: 1px solid var(--line); }
+.health-row .health-dot { margin-top: .33rem; width: .48rem; height: .48rem; }
+.health-lines { flex: 1; min-width: 0; }
+.health-service-name { display: flex; justify-content: space-between; gap: .5rem; flex-wrap: wrap; align-items: baseline; font-weight: 650; }
+.health-label { color: var(--signal); font-size: .82rem; font-weight: 500; }
+.health-lines .meta { margin-top: .25rem; }
 .workspace { display: grid; grid-template-columns: minmax(0, 1.5fr) minmax(0, 1fr); gap: 1.15rem; }
 .column,.stack { display: grid; align-content: start; gap: 1rem; min-width: 0; }
 .column { gap: 1.15rem; }

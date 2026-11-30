@@ -1,0 +1,155 @@
+"""Shared, demand-driven service checks for the stream panel."""
+
+import asyncio
+import time
+from dataclasses import dataclass
+from email.utils import parsedate_to_datetime
+
+import httpx
+
+from app.clients.openrouter import BASE_URL
+
+
+@dataclass
+class Service:
+    interval: float
+    last_success: float | None = None
+    last_check: float | None = None
+    failures: int = 0
+    detail: str = "Проверяем связь"
+    next_check: float = 0
+    retry_after: float = 0
+    active: int = 0
+    revision: int = 0
+    probe: asyncio.Task | None = None
+
+    def status(self):
+        if self.failures >= 4:
+            return "red"
+        if self.failures or self.last_success is None:
+            return "yellow"
+        return "green"
+
+
+class Health:
+    def __init__(self, *, clock=time.time, monotonic=time.monotonic):
+        self.clock = clock
+        self.monotonic = monotonic
+        self.services = {"ace": Service(15), "openrouter": Service(60)}
+        self.probes = {}
+
+    def observe(self, service, error=None):
+        record = self.services[service]
+        record.revision += 1
+        record.last_check = self.clock()
+        if error:
+            record.failures += 1
+            record.detail = error
+        else:
+            record.failures = 0
+            record.last_success = record.last_check
+            record.detail = "Доступен"
+        delay = min(300, record.interval * 2 ** min(4, max(0, record.failures - 3)))
+        record.next_check = self.monotonic() + delay
+
+    def defer(self, service, retry_after):
+        try:
+            delay = int(retry_after)
+        except (ValueError, OverflowError):
+            try:
+                delay = parsedate_to_datetime(retry_after).timestamp() - self.clock()
+            except (TypeError, ValueError, OverflowError, OSError):
+                return
+        record = self.services[service]
+        record.retry_after = max(record.retry_after, self.monotonic() + max(0, delay))
+
+    async def _check(self, service):
+        record = self.services[service]
+        revision = record.revision
+        error = None
+        try:
+            await self.probes[service]()
+        except httpx.HTTPStatusError as exc:
+            error = f"Ошибка проверки (HTTP {exc.response.status_code})"
+        except httpx.RequestError:
+            error = "Нет ответа сервиса"
+        except ValueError as exc:
+            error = str(exc)
+        finally:
+            record.probe = None
+        # Prefer ordinary traffic that completed while the probe was in flight.
+        if revision == record.revision:
+            self.observe(service, error)
+
+    def snapshot(self):
+        now = self.clock()
+        mono = self.monotonic()
+        rows = {"app": {"status": "green", "failures": 0, "last_success": now,
+                        "last_check": now, "detail": "Доступно"}}
+        for name, record in self.services.items():
+            if not record.active and not record.probe and mono >= max(record.next_check, record.retry_after):
+                record.probe = asyncio.create_task(self._check(name), name=f"health-{name}")
+            status, detail = record.status(), record.detail
+            if status == "green" and mono > record.next_check + record.interval:
+                # A tab reopened after a long break. Wait for fresh evidence.
+                status, detail = "yellow", "Обновляем статус"
+            rows[name] = {"status": status, "detail": detail, "failures": record.failures,
+                          "last_check": record.last_check, "last_success": record.last_success}
+        overall = max((row["status"] for row in rows.values()), key=("green", "yellow", "red").index)
+        return {"status": overall, "services": rows}
+
+    async def close(self):
+        tasks = [row.probe for row in self.services.values() if row.probe]
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+
+
+class ServiceClient(httpx.AsyncClient):
+    """Count actual upstream traffic as evidence and postpone redundant probes."""
+
+    def __init__(self, health, **kwargs):
+        super().__init__(**kwargs)
+        self.health = health
+
+    async def send(self, request, **kwargs):
+        router = str(request.url).startswith(BASE_URL + "/")
+        name = "openrouter" if router else "ace"
+        record = self.health.services[name]
+        is_probe = request.extensions.get("health_probe")
+        # The public model catalogue does not authenticate the configured key.
+        observe = not is_probe and not (router and request.url.path.startswith("/api/v1/models/"))
+        record.active += 1
+        try:
+            response = await super().send(request, **kwargs)
+        except httpx.RequestError:
+            if observe:
+                self.health.observe(name, "Нет ответа сервиса")
+            raise
+        finally:
+            record.active -= 1
+        if response.status_code in (429, 503) and (delay := response.headers.get("Retry-After")):
+            self.health.defer(name, delay)
+        if observe:
+            if response.is_success:
+                self.health.observe(name)
+            elif response.status_code not in (400, 409, 422):
+                self.health.observe(name, f"Ошибка сервиса (HTTP {response.status_code})")
+        return response
+
+
+async def check_endpoint(http, url, key, service):
+    response = await http.get(url, headers={"Authorization": f"Bearer {key}"},
+                              timeout=4, extensions={"health_probe": True})
+    response.raise_for_status()
+    try:
+        envelope = response.json()
+        data = envelope["data"]
+        if not isinstance(data, dict) or envelope.get("code", 200) != 200:
+            raise ValueError
+        if service == "ace" and type(data.get("queue_size")) is not int:
+            raise ValueError
+        if service == "openrouter" and not isinstance(data.get("label"), str):
+            raise ValueError
+    except (KeyError, ValueError, TypeError):
+        raise ValueError("Сервис вернул неожиданный ответ") from None
