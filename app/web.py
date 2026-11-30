@@ -9,7 +9,7 @@ from urllib.parse import urlsplit
 
 from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
+from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, RedirectResponse
 from fastapi.templating import Jinja2Templates
 from pydantic import BaseModel, StrictBool
 from starlette.types import Receive, Scope, Send
@@ -70,7 +70,7 @@ def attach_routes(app: FastAPI):
             if (request.headers.get("sec-fetch-site") == "cross-site" or
                     (origin and urlsplit(origin).netloc != request.headers.get("host"))):
                 return JSONResponse({"detail": "Откройте панель и повторите действие."}, status_code=403)
-        if path != "/login" and not path.startswith("/static/"):
+        if path not in {"/login", "/robots.txt"} and not path.startswith("/static/"):
             if not state.store.authenticated(request.cookies.get(COOKIE)):
                 if path.startswith("/api/"):
                     return JSONResponse({"detail": "Войдите в панель."}, status_code=401)
@@ -78,6 +78,8 @@ def attach_routes(app: FastAPI):
         response = await call_next(request)
         if not path.startswith("/static/"):
             response.headers["Cache-Control"] = "private, no-store"
+        if path == "/login":
+            response.headers["X-Robots-Tag"] = "noindex, nofollow"
         response.headers["X-Content-Type-Options"] = "nosniff"
         response.headers["X-Frame-Options"] = "DENY"
         return response
@@ -89,6 +91,10 @@ def attach_routes(app: FastAPI):
     @app.exception_handler(ValueError)
     async def business_error(request, exc):
         return JSONResponse({"detail": str(exc)}, status_code=400)
+
+    @app.get("/robots.txt", response_class=PlainTextResponse)
+    async def robots():
+        return "User-agent: *\nDisallow: /\nAllow: /login$\n"
 
     @app.get("/login")
     async def login_page(request: Request):

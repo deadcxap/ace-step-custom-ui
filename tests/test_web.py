@@ -84,6 +84,22 @@ def test_corrupt_database_is_preserved_and_reported_as_corrupt(tmp_path):
     assert database.read_bytes() == contents
 
 
+def test_robots_and_favicon_are_served_to_logged_out_users(tmp_path, upstream):
+    with panel(tmp_path, upstream) as client:
+        robots = client.get("/robots.txt")
+        assert robots.status_code == 200
+        assert robots.headers["content-type"].startswith("text/plain")
+        assert robots.text.splitlines() == ["User-agent: *", "Disallow: /", "Allow: /login$"]
+        signed_out = client.get("/login")
+        assert signed_out.headers["x-robots-tag"] == "noindex, nofollow"
+        icon = client.get("/static/favicon.svg")
+        assert icon.status_code == 200 and icon.headers["content-type"].startswith("image/svg+xml")
+        assert 'href="/static/favicon.svg"' in signed_out.text
+        assert client.get("/api/state").status_code == 401
+        login(client)
+        assert 'href="/static/favicon.svg"' in client.get("/").text
+
+
 def test_instrumental_drafts_preserve_hidden_words_and_respect_regeneration_mode(tmp_path):
     upstream = FakeServices()
     upstream.instrumental = True
