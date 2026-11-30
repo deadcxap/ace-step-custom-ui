@@ -49,7 +49,9 @@ class Health:
             record.failures = 0
             record.last_success = record.last_check
             record.detail = "Доступен"
-        delay = min(300, record.interval * 2 ** min(4, max(0, record.failures - 3)))
+        delay = record.interval
+        if service == "openrouter" and record.failures > 3:
+            delay = min(300, delay * 2 ** min(4, record.failures - 3))
         record.next_check = self.monotonic() + delay
 
     def defer(self, service, retry_after):

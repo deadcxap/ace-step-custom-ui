@@ -49,16 +49,20 @@ async def test_shared_probes_thresholds_and_passive_recovery():
         assert first["status"] == "green" and "secret-token-metadata" not in str(first)
         assert requests == {"/v1/stats": 1, "/api/v1/key": 1}
         available = False
-        for failure in range(1, 5):
-            now += 15
+        for failure in range(1, 9):
+            now += 14
+            health.snapshot()
+            await finish_checks(health)
+            assert requests["/v1/stats"] == failure
+            now += 1
             health.snapshot()
             await finish_checks(health)
             current = health.snapshot()
             ace = current["services"]["ace"]
-            assert current["status"] == ace["status"] == ("red" if failure == 4 else "yellow")
+            assert current["status"] == ace["status"] == ("red" if failure >= 4 else "yellow")
             assert ace["failures"] == failure and ace["last_success"] == 1000
             assert ace["last_check"] == now and "private-upstream-address" not in ace["detail"]
-        assert requests == {"/v1/stats": 5, "/api/v1/key": 2}
+        assert requests == {"/v1/stats": 9, "/api/v1/key": 3}
         await http.post("http://ace.test/query_result", headers={"Authorization": "Bearer dummy"})
         assert health.snapshot()["status"] == "green"
         assert health.snapshot()["services"]["ace"]["failures"] == 0
@@ -68,7 +72,7 @@ async def test_shared_probes_thresholds_and_passive_recovery():
             await http.post("http://ace.test/query_result", headers={"Authorization": "Bearer dummy"})
             health.snapshot()
             await finish_checks(health)
-        assert requests["/v1/stats"] == 5
+        assert requests["/v1/stats"] == 9
         await health.close()
 
 
