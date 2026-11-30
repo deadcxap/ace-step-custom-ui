@@ -1,5 +1,6 @@
 "use strict";
 
+const studioId = document.documentElement.dataset.studio;
 const el = (id) => document.getElementById(id);
 const dom = (tag, className, text) => {
   const node = document.createElement(tag);
@@ -16,16 +17,20 @@ function report(error, target = "error") {
   message(target, error instanceof Error ? error.message : "Не удалось выполнить действие.");
 }
 async function api(path, method = "GET", data) {
-  const options = {method, credentials: "same-origin", cache: "no-store"};
+  const options = {method, headers: {"X-Studio-Id": studioId}, credentials: "same-origin", cache: "no-store"};
   if (path === "/api/state") options.signal = AbortSignal.timeout(5000);
   if (data instanceof FormData) options.body = data;
   else if (data !== undefined) {
-    options.headers = {"Content-Type": "application/json"};
+    options.headers["Content-Type"] = "application/json";
     options.body = JSON.stringify(data);
   }
   let response;
   try { response = await fetch(path, options); }
   catch { throw new Error("Не удалось связаться с панелью. Проверьте соединение."); }
+  if (response.headers.get("X-Studio-Changed")) {
+    window.location.reload();
+    throw new Error("Активная студия изменилась.");
+  }
   if (response.status === 401) {
     window.location.replace("/login");
     throw new Error("Сеанс завершён. Войдите снова.");
@@ -74,10 +79,15 @@ function action(text, className, fn, confirmation) {
   });
   return button;
 }
+function studioCacheKey(key) {
+  return studioId === "admin" ? key : key.replace(/^studio\./, "studio." + studioId + ".");
+}
 function readCache(key) {
+  key = studioCacheKey(key);
   try { return JSON.parse(sessionStorage.getItem(key)); } catch { return null; }
 }
 function cache(key, value) {
+  key = studioCacheKey(key);
   try {
     if (value === null) sessionStorage.removeItem(key);
     else sessionStorage.setItem(key, JSON.stringify(value));

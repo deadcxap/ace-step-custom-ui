@@ -40,7 +40,8 @@ def create_app(settings: Settings | None = None, *, transport=None, poll_interva
                 state.store = Storage(config.data_dir, config.username, config.password)
                 state.refs = References(config.data_dir)
                 state.queue = Queue(config.data_dir, AceStep(http, config.ace_url, config.ace_key),
-                                    poll_interval=poll_interval, deadline=deadline)
+                                    poll_interval=poll_interval, deadline=deadline,
+                                    account_exists=state.store.account_exists)
             except (sqlite3.OperationalError, OSError) as exc:
                 # Extended SQLite result codes store the primary code in the low byte.
                 code = getattr(exc, "sqlite_errorcode", 0) & 0xff
@@ -52,12 +53,9 @@ def create_app(settings: Settings | None = None, *, transport=None, poll_interva
                 raise
             state.llm = OpenRouter(http, config.model, config.router_key, config.effort)
             # A crash can occur after durable enqueue and before the consumed draft is removed.
-            consumed = {job["id"] for job in state.queue.state()}
-            for draft in state.store.drafts():
-                if draft["id"] in consumed:
-                    state.store.remove_draft(draft["id"])
+            state.store.remove_consumed_drafts(state.queue.consumed_ids())
             def prune_references():
-                state.refs.prune({d["reference_id"] for d in state.store.drafts() if d["reference_id"]})
+                state.refs.prune_studios(state.store.all_draft_reference_ids())
 
             async def clean_unused_references():
                 while True:
