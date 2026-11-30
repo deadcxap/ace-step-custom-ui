@@ -1,5 +1,6 @@
 import asyncio
 import json
+import logging
 from contextlib import suppress
 from types import SimpleNamespace
 
@@ -42,6 +43,39 @@ async def wait_until(predicate):
     async with asyncio.timeout(3):
         while not predicate():
             await asyncio.sleep(0.005)
+
+
+async def test_logs_show_job_transitions_once_without_request_or_file_data(tmp_path, monkeypatch, caplog):
+    monkeypatch.setattr(queue_module.logger, "handlers", [caplog.handler])
+    monkeypatch.setattr(queue_module.logger, "propagate", False)
+    caplog.set_level(logging.INFO, logger=queue_module.logger.name)
+    now = 1000
+    monkeypatch.setattr(queue_module, "time", SimpleNamespace(time=lambda: now))
+    generator = Generator()
+    queue = Queue(tmp_path, generator)
+    key = "a" * 32
+    queue.enqueue(key, "PRIVATE_REQUEST", BRIEF)
+    queue.enqueue(key, "PRIVATE_REQUEST", BRIEF)
+    await queue._step()
+    await queue._step()
+    generator.updates["1"] = JobUpdate(0, "Создаём аудиокоды", 59)
+    await queue._step()
+    now += 185
+    await queue._step()
+    await queue._step()
+    generator.updates["1"] = JobUpdate(1, file="/v1/audio?path=PRIVATE_PATH")
+    await queue._step()
+    await queue._step()
+    queue.delete(key)
+
+    records = [r for r in caplog.records if r.name == queue_module.logger.name]
+    assert [r.getMessage() for r in records] == [f"job={key} {event}" for event in [
+        "Заявка добавлена в очередь", "Отправляем заявку в ACE-Step", "Задание принято",
+        "Создаём аудиокоды", "Истекло время ожидания ACE-Step (180.0 с), очередь ждёт",
+        "ACE-Step закончил генерацию, подготавливаем MP3", "MP3 готов за 185.0 с",
+        "Запись удалена из истории",
+    ]]
+    assert [r.levelname for r in records].count("WARNING") == 1
 
 
 async def test_fifo_duplicate_approval_snapshot_and_restart(tmp_path):

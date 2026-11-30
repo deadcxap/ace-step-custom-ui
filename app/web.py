@@ -1,4 +1,5 @@
 import asyncio
+import logging
 import secrets
 from functools import reduce
 from pathlib import Path
@@ -14,12 +15,14 @@ from pydantic import BaseModel
 from starlette.types import Receive, Scope, Send
 
 from app.briefs import Brief
+from app.clients.openrouter import OpenRouterError
 from app.sources.manual import ManualRequest
 from app.storage import SESSION_SECONDS
 from app.usage import add_usage, empty_usage
 
 templates = Jinja2Templates(directory=Path(__file__).parent / "templates")
 COOKIE = "ace_session"
+logger = logging.getLogger("uvicorn.error.panel.drafts")
 
 
 class DraftEdit(BaseModel):
@@ -119,9 +122,15 @@ def attach_routes(app: FastAPI):
     async def service_health():
         return state.health.snapshot()
 
-    async def generate(text, on_usage):
-        await state.ensure_model()
-        return (await state.llm.generate(text, on_usage=on_usage)).model_dump()
+    async def generate(text, on_usage, draft_id=None):
+        operation = "Создание черновика" if draft_id is None else f"Пересоздание черновика {draft_id}"
+        logger.info("%s через OpenRouter.", operation)
+        try:
+            await state.ensure_model()
+            return (await state.llm.generate(text, on_usage=on_usage)).model_dump()
+        except OpenRouterError as exc:
+            logger.warning("%s не удалось. %s", operation, exc)
+            raise
 
     def draft_or_404(key):
         draft = state.store.draft(key)
@@ -142,16 +151,20 @@ def attach_routes(app: FastAPI):
         samples = []
         brief = await generate(payload.request, samples.append)
         usage = reduce(add_usage, samples, empty_usage()) if samples else None
-        return state.store.create_draft(payload.request, brief, usage=usage)
+        draft = state.store.create_draft(payload.request, brief, usage=usage)
+        logger.info("Создан черновик %s.", draft["id"])
+        return draft
 
     @app.post("/api/drafts/{key}/regenerate")
     async def regenerate(key: str):
         async with draft_locks.setdefault(key, asyncio.Lock()):
             draft = draft_or_404(key)
-            brief = await generate(draft["request"], lambda sample: state.store.add_usage(key, sample))
+            brief = await generate(draft["request"], lambda sample: state.store.add_usage(key, sample), draft["id"])
             updated = state.store.update_draft(key, brief, draft["reference_id"], draft["revision"])
             if updated is None:
+                logger.warning("Черновик %s успели изменить или закрыть во время пересоздания.", draft["id"])
                 raise HTTPException(409, "Черновик изменился во время генерации. Откройте его снова.")
+            logger.info("Черновик %s пересоздан.", draft["id"])
             return updated
 
     @app.put("/api/drafts/{key}")

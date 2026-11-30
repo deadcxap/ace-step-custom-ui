@@ -1,6 +1,7 @@
 """Shared, demand-driven service checks for the stream panel."""
 
 import asyncio
+import logging
 import time
 from dataclasses import dataclass
 from email.utils import parsedate_to_datetime
@@ -8,6 +9,11 @@ from email.utils import parsedate_to_datetime
 import httpx
 
 from app.clients.openrouter import BASE_URL
+
+
+logger = logging.getLogger("uvicorn.error.panel.health")
+SERVICE_NAMES = {"ace": "ACE-Step", "openrouter": "OpenRouter"}
+UNAVAILABLE_AFTER = 4
 
 
 @dataclass
@@ -24,7 +30,7 @@ class Service:
     probe: asyncio.Task | None = None
 
     def status(self):
-        if self.failures >= 4:
+        if self.failures >= UNAVAILABLE_AFTER:
             return "red"
         if self.failures or self.last_success is None:
             return "yellow"
@@ -38,14 +44,22 @@ class Health:
         self.services = {"ace": Service(15), "openrouter": Service(60)}
         self.probes = {}
 
-    def observe(self, service, error=None):
+    def observe(self, service, error=None, *, http_status: int | None = None):
         record = self.services[service]
         record.revision += 1
         record.last_check = self.clock()
         if error:
             record.failures += 1
             record.detail = error
+            status = f" (HTTP {http_status})" if http_status is not None else ""
+            if record.failures == 1:
+                logger.warning("Первая неудачная проверка связи с %s%s.", SERVICE_NAMES[service], status)
+            elif record.failures == UNAVAILABLE_AFTER:
+                logger.error("%s недоступен после %d неудачных проверок подряд%s.",
+                             SERVICE_NAMES[service], record.failures, status)
         else:
+            if record.failures:
+                logger.info("Связь с %s восстановлена. Ошибок подряд было %d.", SERVICE_NAMES[service], record.failures)
             record.failures = 0
             record.last_success = record.last_check
             record.detail = "Доступен"
@@ -69,10 +83,12 @@ class Health:
         record = self.services[service]
         revision = record.revision
         error = None
+        http_status = None
         try:
             await self.probes[service]()
         except httpx.HTTPStatusError as exc:
-            error = f"Ошибка проверки (HTTP {exc.response.status_code})"
+            http_status = exc.response.status_code
+            error = f"Ошибка проверки (HTTP {http_status})"
         except httpx.RequestError:
             error = "Нет ответа сервиса"
         except ValueError as exc:
@@ -81,7 +97,7 @@ class Health:
             record.probe = None
         # Prefer ordinary traffic that completed while the probe was in flight.
         if revision == record.revision:
-            self.observe(service, error)
+            self.observe(service, error, http_status=http_status)
 
     def snapshot(self):
         now = self.clock()
@@ -136,7 +152,7 @@ class ServiceClient(httpx.AsyncClient):
             if response.is_success:
                 self.health.observe(name)
             elif response.status_code not in (400, 409, 422):
-                self.health.observe(name, f"Ошибка сервиса (HTTP {response.status_code})")
+                self.health.observe(name, f"Ошибка сервиса (HTTP {response.status_code})", http_status=response.status_code)
         return response
 
 

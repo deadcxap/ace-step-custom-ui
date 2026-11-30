@@ -13,7 +13,11 @@ BASE_URL = "https://openrouter.ai/api/v1"
 PROMPT = Path(__file__).resolve().parents[2] / "docs" / "song_brief_prompt.md"
 
 
-class RequestedDurationError(ValueError):
+class OpenRouterError(ValueError):
+    """Operator-facing message with no request text or provider response body."""
+
+
+class RequestedDurationError(OpenRouterError):
     """The listener's explicit track length falls outside the generator's range."""
 
 
@@ -43,22 +47,22 @@ class OpenRouter:
     async def check_model(self) -> None:
         author, _, slug = self.model.partition("/")
         if not author or not slug:
-            raise ValueError("Укажите идентификатор модели OpenRouter в формате автор/модель.")
+            raise OpenRouterError("Укажите идентификатор модели OpenRouter в формате автор/модель.")
         url = f"{BASE_URL}/models/{quote(author, safe='')}/{quote(slug, safe='')}/endpoints"
         try:
             response = await self.http.get(url, headers=self.headers, timeout=8)
             if response.status_code == 404:
-                raise ValueError("OpenRouter не нашёл настроенную модель. Проверьте OPENROUTER_MODEL.")
+                raise OpenRouterError("OpenRouter не нашёл настроенную модель. Проверьте OPENROUTER_MODEL.")
             response.raise_for_status()
         except httpx.HTTPError:
-            raise ValueError("Не удалось проверить модель OpenRouter. Проверьте подключение и ключ API.") from None
+            raise OpenRouterError("Не удалось проверить модель OpenRouter. Проверьте подключение и ключ API.") from None
         try:
             endpoints = response.json()["data"]["endpoints"]
             supported = any("structured_outputs" in (item.get("supported_parameters") or []) for item in endpoints)
         except (ValueError, TypeError, KeyError, AttributeError):
-            raise ValueError("OpenRouter вернул некорректное описание модели.") from None
+            raise OpenRouterError("OpenRouter вернул некорректное описание модели.") from None
         if not supported:
-            raise ValueError("У модели OpenRouter нет провайдера с поддержкой структурированных ответов.")
+            raise OpenRouterError("У модели OpenRouter нет провайдера с поддержкой структурированных ответов.")
 
     async def generate(self, request: str, *, on_usage: Callable[[Usage], None] | None = None) -> Brief:
         messages = [{"role": "system", "content": self.prompt}, {"role": "user", "content": request}]
@@ -81,7 +85,7 @@ class OpenRouter:
                 # After dispatch the provider may bill a completion whose reply was lost.
                 if on_usage is not None and not isinstance(exc, (httpx.PoolTimeout, httpx.ConnectTimeout, httpx.ConnectError)):
                     on_usage(completion_usage(None))
-                raise ValueError("Не удалось получить ответ OpenRouter. Проверьте подключение и попробуйте ещё раз.") from None
+                raise OpenRouterError("Не удалось получить ответ OpenRouter. Проверьте подключение и попробуйте ещё раз.") from None
             try:
                 reply = response.json(parse_float=Decimal)
             except ValueError:
@@ -91,7 +95,7 @@ class OpenRouter:
                                          or response.status_code == 408):
                 on_usage(completion_usage(reply))
             if not response.is_success:
-                raise ValueError(f"Ошибка OpenRouter (HTTP {response.status_code}). Проверьте ключ, модель и баланс.")
+                raise OpenRouterError(f"Ошибка OpenRouter (HTTP {response.status_code}). Проверьте ключ, модель и баланс.")
             try:
                 brief = _parse_reply(reply)
             except RequestedDurationError:
@@ -103,6 +107,6 @@ class OpenRouter:
                 }
                 continue
             if brief is None:
-                raise ValueError("Запрос отклонён. Попробуйте другую тему для песни.")
+                raise OpenRouterError("Запрос отклонён. Попробуйте другую тему для песни.")
             return brief
-        raise ValueError("Модель дважды вернула некорректный черновик. Попробуйте ещё раз.")
+        raise OpenRouterError("Модель дважды вернула некорректный черновик. Попробуйте ещё раз.")

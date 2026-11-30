@@ -1,4 +1,5 @@
 import asyncio
+import logging
 from collections import Counter
 from datetime import datetime, timezone
 from email.utils import format_datetime
@@ -16,6 +17,27 @@ from tests.fakes import FakeServices
 
 async def finish_checks(health):
     await asyncio.gather(*(row.probe for row in health.services.values() if row.probe))
+
+
+def test_only_failures_at_thresholds_and_recovery_are_logged(caplog, monkeypatch):
+    log = logging.getLogger("uvicorn.error.panel.health")
+    monkeypatch.setattr(log, "handlers", [caplog.handler])
+    monkeypatch.setattr(log, "propagate", False)
+    caplog.set_level(logging.INFO, logger=log.name)
+    health = Health()
+    health.observe("ace")
+    health.observe("openrouter")
+    for _ in range(10):
+        health.observe("ace", "private upstream detail", http_status=503)
+    for _ in range(10):
+        health.observe("ace")
+
+    assert caplog.messages == [
+        "Первая неудачная проверка связи с ACE-Step (HTTP 503).",
+        "ACE-Step недоступен после 4 неудачных проверок подряд (HTTP 503).",
+        "Связь с ACE-Step восстановлена. Ошибок подряд было 10.",
+    ]
+    assert [r.levelname for r in caplog.records] == ["WARNING", "ERROR", "INFO"]
 
 
 async def test_shared_probes_thresholds_and_passive_recovery():

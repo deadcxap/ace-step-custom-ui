@@ -25,7 +25,9 @@ def test_poll_access_logs(method, path, status, level, visible, caplog):
 def test_startup_identifies_published_build(monkeypatch, caplog):
     monkeypatch.setenv("PANEL_BUILD_VERSION", "v1.2.3")
     monkeypatch.setenv("PANEL_BUILD_COMMIT", "e0" * 20)
-    monkeypatch.setattr(logging.getLogger("uvicorn"), "propagate", True)
-    with caplog.at_level(logging.INFO, logger="uvicorn.error.panel"):
+    logger = logging.getLogger("uvicorn.error.panel")
+    monkeypatch.setattr(logger, "handlers", [caplog.handler])
+    monkeypatch.setattr(logger, "propagate", False)
+    with caplog.at_level(logging.INFO, logger=logger.name):
         log_startup()
     assert caplog.messages == ["Запуск панели. Версия v1.2.3, коммит " + "e0" * 20]

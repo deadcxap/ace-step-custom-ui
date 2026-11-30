@@ -1,5 +1,6 @@
 import asyncio
 import io
+import logging
 import os
 import shutil
 import sqlite3
@@ -82,7 +83,11 @@ def test_corrupt_database_is_preserved_and_reported_as_corrupt(tmp_path):
     assert database.read_bytes() == contents
 
 
-def test_model_recovery_draft_lifecycle_and_access(tmp_path):
+def test_model_recovery_draft_lifecycle_and_access(tmp_path, caplog, monkeypatch):
+    log = logging.getLogger("uvicorn.error.panel.drafts")
+    monkeypatch.setattr(log, "handlers", [caplog.handler])
+    monkeypatch.setattr(log, "propagate", False)
+    caplog.set_level(logging.INFO, logger=log.name)
     upstream = FakeServices()
     upstream.supported = False
     with panel(tmp_path, upstream) as client:
@@ -108,6 +113,13 @@ def test_model_recovery_draft_lifecycle_and_access(tmp_path):
         assert client.put(route, json={"brief": edited}).json()["brief"] == edited
         refreshed = client.post(route + "/regenerate").json()
         assert refreshed["id"] == song["id"] and refreshed["brief"]["lyrics"] != edited["lyrics"]
+        events = [record.getMessage() for record in caplog.records if record.name == log.name]
+        assert f"Создан черновик {song['id']}." in events
+        assert f"Пересоздание черновика {song['id']} через OpenRouter." in events
+        assert f"Черновик {song['id']} пересоздан." in events
+        assert any("Создание черновика не удалось. Запрос отклонён." in event for event in events)
+        for private in ("Русская песня", "Другой куплет", "[Verse]", "router-test-token", "test-password"):
+            assert private not in "\n".join(events)
         assert client.get("/api/state").json()["model_error"] is None
         assert client.delete(route).is_success
         assert not upstream.submissions and upstream.drafts == 3
