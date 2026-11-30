@@ -4,6 +4,9 @@
 !app/**
 !docs/
 !docs/song_brief_prompt.md
+!docs/v1.5.0/
+!docs/v1.5.0/request-examples.txt
+!docs/v1.5.0/style-presets.md
 !deploy/
 !deploy/entrypoint.sh
 !tests/

@@ -6,6 +6,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends ffmpeg util-lin
 COPY pyproject.toml ./
 COPY app/ app/
 COPY docs/song_brief_prompt.md docs/
+COPY docs/v1.5.0/request-examples.txt docs/v1.5.0/style-presets.md docs/v1.5.0/
 RUN pip install --no-cache-dir .
 
 FROM base AS test

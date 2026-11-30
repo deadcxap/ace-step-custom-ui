@@ -3,7 +3,9 @@
   <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="theme-color" content="#191c1b"><title>Пульт эфира · ACE-Step Studio</title>
   <link rel="icon" type="image/svg+xml" href="/static/favicon.svg">
-  <link rel="stylesheet" href="/static/panel.css"><script defer src="/static/form-validation.js"></script><script defer src="/static/panel.js"></script>
+  <link rel="stylesheet" href="/static/panel.css"><script defer src="/static/form-validation.js"></script>
+  <script id="song-catalog" type="application/json">{{ song_catalog | tojson }}</script>
+  <script defer src="/static/song-helpers.js"></script><script defer src="/static/panel.js"></script>
 </head><body>
   <header class="masthead"><div class="shell mast-inner">
     <div class="brand"><span class="brand-mark" aria-hidden="true"><i></i><i></i><i></i><i></i></span>ACE-Step <b>Studio</b></div>
@@ -26,7 +28,7 @@
         <section class="panel compose-panel"><h2>Новая заявка</h2>
           <form id="request-form" class="stack" data-validation-message="error">
             <label for="request">О чём будет песня?</label>
-            <textarea id="request" rows="3" maxlength="4000" placeholder="Тяжёлый металл про кота, который проспал работу…" required></textarea>
+            <textarea id="request" rows="3" maxlength="4000" required></textarea>
             <div class="actions"><button class="primary" id="create-draft" type="submit">Создать черновик</button><span class="hint" id="request-status" role="status"></span></div>
           </form>
         </section>
@@ -35,7 +37,17 @@
           <label id="draft-picker-label" hidden>Выбрать черновик<select id="draft-picker"></select></label>
           <p class="request-quote" id="draft-request"></p>
           <form id="brief-form" data-validation-message="error"><fieldset id="brief-fields" class="stack">
+            <div class="style-picker" id="style-picker">
+              <label><span id="genre-label">Жанр</span><span class="style-choice">
+                <select id="style-genre" aria-labelledby="genre-label"></select><span id="genre-name" aria-hidden="true"></span>
+              </span></label>
+              <label><span id="subgenre-label">Поджанр</span><span class="style-choice">
+                <select id="style-subgenre" aria-labelledby="subgenre-label"></select><span id="subgenre-name" aria-hidden="true"></span>
+              </span></label>
+              <button type="button" id="apply-style">Подставить стиль</button>
+            </div>
             <label>Стиль и звучание<textarea id="brief-style" maxlength="4000" lang="en" rows="2" required></textarea></label>
+            <button type="button" class="text-btn" id="undo-style" hidden>Вернуть прежний стиль</button>
             <div class="brief-params">
               <label>Темп, BPM<input id="brief-bpm" type="number" min="60" max="180" required></label>
               <label>Размер<select id="brief-time"><option>2</option><option>3</option><option>4</option><option>6</option></select></label>

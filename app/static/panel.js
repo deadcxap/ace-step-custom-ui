@@ -267,7 +267,9 @@ el("request-form").addEventListener("submit", async event => {
     await persistDraft();
     selectNewDraft(draft);
     if (el("request").value.trim() === request) {
-      el("request").value = ""; cache("studio.request", null);
+      el("request").value = "";
+      el("request").dispatchEvent(new Event("input"));
+      cache("studio.request", null);
     }
     el("brief-style").focus();
     await refresh();

@@ -17,6 +17,7 @@ from starlette.types import Receive, Scope, Send
 from app.briefs import Brief, EditableBrief
 from app.clients.openrouter import OpenRouterError
 from app.sources.manual import ManualRequest
+from app.song_catalog import song_catalog
 from app.storage import SESSION_SECONDS
 from app.usage import add_usage, empty_usage
 
@@ -124,7 +125,7 @@ def attach_routes(app: FastAPI):
 
     @app.get("/")
     async def panel(request: Request):
-        return templates.TemplateResponse(request=request, name="index.html")
+        return templates.TemplateResponse(request=request, name="index.html", context={"song_catalog": song_catalog()})
 
     @app.get("/api/state")
     async def current_state():

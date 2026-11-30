@@ -43,6 +43,8 @@ config = Settings(data, "http://ace.invalid", "fake", "fake", "demo/model", "dem
 settings = {"autoplay": True, "sound": "bell"}
 with TestClient(create_app(config, transport=FakeServices().transport(), poll_interval=0.05)) as panel:
     assert panel.post("/login", data={"username": "demo", "password": "demo"}, follow_redirects=False).status_code == 303
+    page = panel.get("/").raise_for_status()
+    assert 'id="song-catalog"' in page.text
     if sys.argv[1] == "write":
         panel.put("/api/settings", json=settings).raise_for_status()
         draft = panel.post("/api/drafts", json={"request": "Demo song"}).raise_for_status().json()
