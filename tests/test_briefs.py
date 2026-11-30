@@ -44,11 +44,29 @@ async def test_retry_an_invalid_brief_once_with_strict_schema():
     assert len(requests) == 2
 
 
+async def test_missing_meter_uses_common_time_without_retrying():
+    requests = []
+    reply = {**SONG, "reject": False}
+    del reply["time"]
+
+    def send(request):
+        requests.append(request)
+        schema = json.loads(request.content)["response_format"]["json_schema"]["schema"]
+        assert "time" in schema["required"]
+        return completion(reply)
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(send)) as http:
+        brief = await OpenRouter(http, "example/singer", "test", "low").generate("Песня")
+    assert brief.time == "4"
+    assert len(requests) == 1
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("reply", "expected", "count"),
     [
         ({**SONG, "lyrics": "", "reject": False}, "дважды", 2),
+        ({**SONG, "time": "7", "reject": False}, "дважды", 2),
         ({**SONG, "style": "", "lyrics": "", "reject": True}, "отклонён", 1),
     ],
 )

@@ -43,3 +43,11 @@ class ModelReply(BaseModel):
     time: Meter
     duration: Duration
     lyrics: str
+
+    @model_validator(mode="before")
+    @classmethod
+    def default_missing_meter(cls, values):
+        # Keep time required in the provider schema, but accept an omitted meter.
+        if isinstance(values, dict) and "time" not in values:
+            return {**values, "time": "4"}
+        return values
