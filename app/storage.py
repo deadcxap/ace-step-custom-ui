@@ -26,7 +26,7 @@ class Storage:
                 CREATE TABLE IF NOT EXISTS draft (
                     id TEXT PRIMARY KEY, request TEXT NOT NULL, brief TEXT NOT NULL,
                     reference_id TEXT, revision INTEGER NOT NULL DEFAULT 0, created REAL NOT NULL,
-                    usage TEXT
+                    usage TEXT, missing_reference INTEGER NOT NULL DEFAULT 0
                 );
                 CREATE TABLE IF NOT EXISTS session (
                     digest BLOB PRIMARY KEY, expires REAL NOT NULL
@@ -37,8 +37,11 @@ class Storage:
                 );
                 INSERT OR IGNORE INTO settings VALUES (1, 0, 'chime');
             """)
-            if "usage" not in {row["name"] for row in db.execute("PRAGMA table_info(draft)")}:
+            columns = {row["name"] for row in db.execute("PRAGMA table_info(draft)")}
+            if "usage" not in columns:
                 db.execute("ALTER TABLE draft ADD COLUMN usage TEXT")
+            if "missing_reference" not in columns:
+                db.execute("ALTER TABLE draft ADD COLUMN missing_reference INTEGER NOT NULL DEFAULT 0")
 
     @contextmanager
     def connect(self):
@@ -52,8 +55,10 @@ class Storage:
 
     @staticmethod
     def _draft(row):
-        return {**dict(row), "brief": json.loads(row["brief"]),
-                "usage": json.loads(row["usage"]) if row["usage"] else None}
+        brief = json.loads(row["brief"])
+        brief.setdefault("instrumental", False)
+        return {**dict(row), "brief": brief, "usage": json.loads(row["usage"]) if row["usage"] else None,
+                "missing_reference": bool(row["missing_reference"])}
 
     def drafts(self):
         with self.connect() as db:
@@ -64,12 +69,15 @@ class Storage:
             row = db.execute("SELECT * FROM draft WHERE id = ?", (draft_id,)).fetchone()
             return self._draft(row) if row else None
 
-    def create_draft(self, request, brief, usage: Usage | None = None):
+    def create_draft(self, request, brief, usage: Usage | None = None, *,
+                     reference_id: str | None = None, missing_reference: bool = False):
         key = uuid4().hex
         with self.connect() as db:
-            db.execute("INSERT INTO draft (id,request,brief,created,usage) VALUES (?,?,?,?,?)",
-                       (key, request, json.dumps(brief, ensure_ascii=False), time.time(),
-                        json.dumps(usage) if usage is not None else None))
+            db.execute("""
+                INSERT INTO draft (id,request,brief,created,usage,reference_id,missing_reference)
+                VALUES (?,?,?,?,?,?,?)
+            """, (key, request, json.dumps(brief, ensure_ascii=False), time.time(),
+                  json.dumps(usage) if usage is not None else None, reference_id, missing_reference))
         return self.draft(key)
 
     def add_usage(self, key: str, sample: Usage):
@@ -84,9 +92,10 @@ class Storage:
     def update_draft(self, key, brief, reference_id, revision=None):
         with self.connect() as db:
             count = db.execute("""
-                UPDATE draft SET brief=?, reference_id=?, revision=revision+1
+                UPDATE draft SET brief=?, reference_id=?, revision=revision+1,
+                    missing_reference=CASE WHEN ? IS NOT NULL THEN 0 ELSE missing_reference END
                 WHERE id=? AND (? IS NULL OR revision=?)
-            """, (json.dumps(brief, ensure_ascii=False), reference_id, key, revision, revision)).rowcount
+            """, (json.dumps(brief, ensure_ascii=False), reference_id, reference_id, key, revision, revision)).rowcount
         return self.draft(key) if count else None
 
     def remove_draft(self, key):

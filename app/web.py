@@ -223,6 +223,21 @@ def attach_routes(app: FastAPI):
             raise HTTPException(404, "Запись истории не найдена.")
         return detail
 
+    @app.post("/api/history/{key}/variant", status_code=201)
+    def new_variant(key: str):
+        with state.queue.variant_source(key) as source:
+            if source is None:
+                raise HTTPException(404, "Запись истории не найдена.")
+            request, brief, clip, missing_reference = source
+            try:
+                reference_id = state.refs.copy_approved_clip(clip) if clip is not None else None
+            except OSError as exc:
+                raise ValueError("Не удалось скопировать аудиореференс.") from exc
+        draft = state.store.create_draft(request, brief, usage=empty_usage(), reference_id=reference_id,
+                                         missing_reference=missing_reference)
+        logger.info("Создан черновик варианта %s.", draft["id"])
+        return draft
+
     @app.delete("/api/history/{key}")
     async def delete_result(key: str):
         state.queue.delete(key)

@@ -5,7 +5,9 @@ import shutil
 import tempfile
 import time
 import wave
+from contextlib import suppress
 from pathlib import Path
+from typing import BinaryIO
 from uuid import uuid4
 
 from starlette.datastructures import UploadFile
@@ -38,6 +40,22 @@ class References:
             if CLIP_ID.fullmatch(name.parent.name)
         ]
         return sorted(presets, key=lambda preset: preset["name"].casefold())
+
+    def copy_approved_clip(self, source: BinaryIO) -> str:
+        """Give a new draft its own selection, even if the original job is deleted."""
+        key = uuid4().hex
+        with tempfile.TemporaryDirectory(prefix=".editing-", dir=self.directory) as temp:
+            selection = Path(temp) / key
+            selection.mkdir()
+            target = selection / "clip.wav"
+            try:
+                target.hardlink_to(source.name)
+            except OSError:
+                # The archive may have been unlinked or live on a separate mount.
+                with target.open("wb") as destination:
+                    shutil.copyfileobj(source, destination)
+            selection.rename(self.directory / key)
+        return key
 
     async def save(
         self,
@@ -131,9 +149,11 @@ class References:
         """Expire abandoned unnamed selections after a grace period for open editors."""
         cutoff = time.time() - older_than
         for directory in self.directory.iterdir():
-            if directory.name in keep_ids or not directory.is_dir() or directory.stat().st_mtime >= cutoff:
-                continue
-            if directory.name.startswith(".editing-") or (
-                CLIP_ID.fullmatch(directory.name) and not (directory / "name.txt").exists()
-            ):
-                shutil.rmtree(directory)
+            # A variant can publish its directory from a worker thread during this scan.
+            with suppress(FileNotFoundError):
+                if directory.name in keep_ids or not directory.is_dir() or directory.stat().st_mtime >= cutoff:
+                    continue
+                if directory.name.startswith(".editing-") or (
+                    CLIP_ID.fullmatch(directory.name) and not (directory / "name.txt").exists()
+                ):
+                    shutil.rmtree(directory)

@@ -16,6 +16,7 @@ from fastapi.testclient import TestClient
 
 from app.config import Settings
 from app.main import create_app
+from app.queue import Queue
 from tests.fakes import FakeServices
 
 
@@ -208,6 +209,8 @@ def test_approval_freezes_clip_fifo_and_history(tmp_path):
         assert jobs[0]["status"] == "running" and jobs[1]["status"] == "queued" and jobs[1]["position"] == 1
         assert jobs[0]["stage"] in {"Подготавливаем музыкальные параметры", "Создаём аудиокоды",
                                      "Генерируем музыку", "Декодируем аудио", "Подготавливаем файл"}
+        assert client.get(f"/api/history/{first['id']}").json()["payload"]["lyrics"] == lyrics
+        assert client.get(f"/api/history/{second['id']}").json()["payload"]["lyrics"] == second["brief"]["lyrics"]
         assert len(upstream.submissions) == 1
         submitted = upstream.submissions[0]
         assert submitted["reference_audio"] == reference
@@ -234,7 +237,17 @@ def test_approval_freezes_clip_fifo_and_history(tmp_path):
         assert "attachment" in full.headers["content-disposition"]
         part = client.get(media, headers={"Range": "bytes=0-63"})
         assert part.status_code == 206 and part.content == full.content[:64]
+        drafts_before, jobs_before = upstream.drafts, len(upstream.submissions)
+        copy = client.post(detail_url + "/variant")
+        assert copy.status_code == 201
+        variant = copy.json()
+        assert variant["id"] != first["id"] and variant["request"] == first["request"]
+        assert variant["brief"] == edit["brief"] and variant["missing_reference"] is False
+        assert variant["usage"] == {"total_tokens": 0, "cost_usd": "0"}
+        assert (drafts_before, jobs_before) == (upstream.drafts, len(upstream.submissions))
         assert client.delete("/api/history").is_success
+        assert client.post(detail_url + "/variant").status_code == 404
+        assert client.get(f"/api/references/{variant['reference_id']}/audio").content == reference
         assert client.get(detail_url).status_code == 404
         assert client.get(media).status_code == 404 and not list(tmp_path.rglob("*.mp3"))
         jobs = client.get("/api/state").json()["jobs"]
@@ -243,7 +256,7 @@ def test_approval_freezes_clip_fifo_and_history(tmp_path):
         jobs_matching(client, lambda jobs: len(jobs) == 1 and jobs[0]["status"] == "ready")
         assert len(upstream.submissions) == 2
         assert "audio_duration" not in upstream.submissions[1]
-        assert client.get("/api/state").json()["drafts"] == []
+        assert client.get("/api/state").json()["drafts"] == [variant]
 
     with panel(tmp_path, upstream) as restarted:
         media = f"/api/audio/{second['id']}"
@@ -253,10 +266,66 @@ def test_approval_freezes_clip_fifo_and_history(tmp_path):
         assert "audio_duration" not in detail["payload"]
         assert detail["has_reference"] is False
         assert detail["usage"] == {"total_tokens": 200, "cost_usd": "0.0012"}
+        assert restarted.get(f"/api/references/{variant['reference_id']}/audio").content == reference
         assert restarted.get(media).is_success
         assert restarted.delete(f"/api/history/{second['id']}").is_success
         assert restarted.get(media).status_code == 404
         assert not list(tmp_path.rglob("*.mp3"))
+
+
+def test_failed_variants_preserve_or_report_the_original_reference(tmp_path, monkeypatch):
+    upstream = FakeServices()
+    upstream.held_tasks = {1}
+    original = {"style": "garage rock", "lyrics": "[Verse]\nСтарый текст", "language": "ru",
+                "bpm": 125, "time": "4", "duration": None}
+    clip = tmp_path / "reference.wav"
+    clip.write_bytes(b"immutable reference excerpt")
+    queue = Queue(tmp_path, None)
+    for key in ("current", "legacy"):
+        queue.enqueue(key, "Песня", original, clip)
+        row, _ = queue._next()
+        queue._ended(row, "Ошибка генерации.")
+    # A finished v1.0 job kept the clip name but dropped the bytes.
+    (queue.clips / "2.wav").unlink()
+    with panel(tmp_path, upstream) as client:
+        login(client)
+        legacy = client.post("/api/history/legacy/variant").json()
+        assert legacy["missing_reference"] and legacy["reference_id"] is None
+        assert legacy["brief"]["instrumental"] is False
+        copying = threading.Event()
+        resume = threading.Event()
+        copy_clip = client.app.state.refs.copy_approved_clip
+
+        def hold_copy(source):
+            copying.set()
+            assert resume.wait(5)
+            return copy_clip(source)
+
+        monkeypatch.setattr(client.app.state.refs, "copy_approved_clip", hold_copy)
+        # The queue lock must be released before copying a large WAV across mounts.
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            copying_variant = pool.submit(client.post, "/api/history/current/variant")
+            try:
+                assert copying.wait(5)
+                assert client.delete("/api/history").is_success
+            finally:
+                resume.set()
+            response = copying_variant.result(timeout=5)
+        assert response.status_code == 201
+        variant = response.json()
+        assert variant["reference_id"] and not variant["missing_reference"]
+        assert not list(queue.clips.iterdir())
+        draft_url = f"/api/drafts/{legacy['id']}"
+        changed = {**legacy["brief"], "lyrics": "[Verse]\nНовый текст"}
+        assert client.put(draft_url, json={"brief": changed}).json()["missing_reference"]
+        data = {"brief": changed, "reference_id": variant["reference_id"]}
+        assert not client.put(draft_url, json=data).json()["missing_reference"]
+        assert not upstream.drafts and not upstream.submissions
+        assert client.post(draft_url + "/approve", json=data).is_success
+        jobs_matching(client, lambda jobs: jobs and jobs[0]["progress"] is not None)
+        assert upstream.submissions[0]["reference_audio"] == clip.read_bytes()
+        assert upstream.submissions[0]["lyrics"] == changed["lyrics"]
+        assert client.get(f"/api/history/{legacy['id']}").json()["usage"] == {"total_tokens": 0, "cost_usd": "0"}
 
 
 async def test_approval_in_another_tab_includes_inflight_regeneration(tmp_path, monkeypatch):

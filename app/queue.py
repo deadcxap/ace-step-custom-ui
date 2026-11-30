@@ -9,12 +9,13 @@ import re
 import shutil
 import sqlite3
 import time
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from pathlib import Path
 
 from mutagen import MutagenError
 from mutagen.mp3 import MPEGInfo
 
+from app.briefs import Brief
 from app.clients.ace_step import AceError, AceStep, SubmissionUncertain, generation_payload
 
 
@@ -59,7 +60,7 @@ class Queue:
                     status TEXT NOT NULL, stage TEXT NOT NULL, error TEXT, progress INTEGER,
                     created_at REAL NOT NULL, submitted_at REAL, ready_at REAL, last_update REAL,
                     remote_id TEXT, audio_route TEXT, idle_since REAL, status_since REAL,
-                    payload TEXT, usage TEXT, duration_seconds REAL
+                    payload TEXT, usage TEXT, duration_seconds REAL, instrumental INTEGER NOT NULL DEFAULT 0
                 )
             """)
             columns = {column["name"] for column in db.execute("PRAGMA table_info(jobs)")}
@@ -81,6 +82,8 @@ class Queue:
                 db.execute("ALTER TABLE jobs ADD COLUMN usage TEXT")
             if "duration_seconds" not in columns:
                 db.execute("ALTER TABLE jobs ADD COLUMN duration_seconds REAL")
+            if "instrumental" not in columns:
+                db.execute("ALTER TABLE jobs ADD COLUMN instrumental INTEGER NOT NULL DEFAULT 0")
             db.execute(f"CREATE UNIQUE INDEX IF NOT EXISTS single_active ON jobs((1)) WHERE status IN {ACTIVE}")
 
     @contextmanager
@@ -101,11 +104,11 @@ class Queue:
                 return draft_id
             payload = generation_payload(brief)
             row = db.execute("""
-                INSERT INTO jobs(id, request, brief, payload, usage, created_at, status, stage)
-                VALUES (?, ?, ?, ?, ?, ?, 'queued', 'В очереди') RETURNING seq, id
+                INSERT INTO jobs(id, request, brief, payload, usage, created_at, instrumental, status, stage)
+                VALUES (?, ?, ?, ?, ?, ?, ?, 'queued', 'В очереди') RETURNING seq, id
             """, (draft_id, request, json.dumps(brief, ensure_ascii=False),
                   json.dumps(payload, ensure_ascii=False), json.dumps(usage) if usage is not None else None,
-                  time.time())).fetchone()
+                  time.time(), brief.get("instrumental", False))).fetchone()
             if reference is not None:
                 suffix = reference.suffix.lower()
                 if not (suffix[1:].isalnum() and len(suffix) <= 8):
@@ -134,7 +137,7 @@ class Queue:
         with self._db() as db:
             rows = db.execute("""
                 SELECT id, request, status, stage, error, progress, created_at, ready_at,
-                       last_update, status_since, submitted_at, duration_seconds, usage
+                       last_update, status_since, submitted_at, duration_seconds, usage, instrumental
                 FROM jobs WHERE status != 'removed' ORDER BY seq
             """).fetchall()
         jobs = []
@@ -142,6 +145,7 @@ class Queue:
         now = time.time()
         for row in rows:
             job = dict(row)
+            job["instrumental"] = bool(row["instrumental"])
             job.update(self._metrics(row))
             since = job.pop("status_since")
             submitted = job.pop("submitted_at")
@@ -180,8 +184,8 @@ class Queue:
     async def history_detail(self, job_id: str) -> dict | None:
         with self._db() as db:
             row = db.execute("""
-                SELECT seq, payload, clip, status, ready_at, status_since, submitted_at, duration_seconds, usage
-                FROM jobs WHERE id=? AND status IN ('ready','failed')
+                SELECT seq, payload, clip, status, ready_at, status_since, submitted_at, duration_seconds, usage, instrumental
+                FROM jobs WHERE id=? AND status != 'removed'
             """, (job_id,)).fetchone()
         if row is None:
             return None
@@ -195,7 +199,34 @@ class Queue:
                 return None
             detail["duration_seconds"] = current["duration_seconds"]
         payload = json.loads(row["payload"]) if row["payload"] is not None else None
-        return {**detail, "payload": payload, "has_reference": row["clip"] is not None}
+        return {**detail, "payload": payload, "has_reference": row["clip"] is not None,
+                "instrumental": bool(row["instrumental"])}
+
+    @contextmanager
+    def variant_source(self, job_id: str):
+        """Open the clip under the job lock, then let deletes and generation proceed."""
+        with ExitStack() as files:
+            clip = None
+            with self._db() as db:
+                db.execute("BEGIN IMMEDIATE")
+                row = db.execute("SELECT request, brief, clip FROM jobs WHERE id=? AND status != 'removed'",
+                                 (job_id,)).fetchone()
+                if row is not None and row["clip"]:
+                    try:
+                        clip = files.enter_context((self.clips / row["clip"]).open("rb"))
+                    except FileNotFoundError:
+                        # A completed v1.0 job can retain only the name of its reference.
+                        pass
+                    except OSError as exc:
+                        raise ValueError("Не удалось открыть сохранённый аудиореференс.") from exc
+            if row is None:
+                yield None
+                return
+            try:
+                brief = Brief.model_validate_json(row["brief"]).model_dump()
+            except ValueError:
+                raise ValueError("Не удалось восстановить поля утверждённого черновика.") from None
+            yield row["request"], brief, clip, bool(row["clip"] and clip is None)
 
     def media(self, job_id: str) -> Path | None:
         with self._db() as db:
@@ -229,7 +260,7 @@ class Queue:
             # Keep only a tombstone so a delayed second approval cannot resubmit.
             db.execute(f"""
                 UPDATE jobs SET status='removed', request='', brief='', stage='', remote_id=NULL,
-                    audio_route=NULL, error=NULL, payload=NULL, usage=NULL, duration_seconds=NULL, clip=NULL
+                    audio_route=NULL, error=NULL, payload=NULL, usage=NULL, duration_seconds=NULL, clip=NULL, instrumental=0
                     WHERE {filters}
             """, params)
         for row in rows:
@@ -250,8 +281,7 @@ class Queue:
         with self._db() as db:
             db.execute("BEGIN IMMEDIATE")
             live_clips = {r[0] for r in db.execute("""
-                SELECT clip FROM jobs WHERE clip IS NOT NULL AND status IN
-                ('queued', 'running', 'timed_out', 'finishing')
+                SELECT clip FROM jobs WHERE clip IS NOT NULL AND status != 'removed'
             """)}
             for clip in self.clips.iterdir():
                 if clip.stem.isdecimal() and clip.name not in live_clips:
@@ -304,8 +334,6 @@ class Queue:
             logger.error("job=%s Заявка завершилась ошибкой%s. %s", _job_id(row), timing, error)
         else:
             logger.info("job=%s MP3 готов%s", _job_id(row), timing)
-        if row["clip"]:
-            (self.clips / row["clip"]).unlink(missing_ok=True)
 
     async def _reconcile(self, row: sqlite3.Row, reason: str) -> None:
         # Two consecutive idle observations avoid releasing the slot on a brief

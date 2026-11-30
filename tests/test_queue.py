@@ -88,7 +88,9 @@ async def test_fifo_duplicate_approval_snapshot_and_restart(tmp_path):
     queue.enqueue("one", "Повтор", BRIEF, None)
     queue.enqueue("two", "Вторая", BRIEF, None)
     reference.write_bytes(b"another excerpt")
-    assert await queue.history_detail("one") is None
+    pending = await queue.history_detail("one")
+    assert pending["payload"] == generation_payload(BRIEF)
+    assert pending["has_reference"] and pending["elapsed_seconds"] is None
     assert [job["position"] for job in queue.state()] == [1, 2]
     worker = asyncio.create_task(queue.run())
     try:
@@ -337,7 +339,7 @@ async def test_legacy_history_migrates_and_measures_saved_tracks_once(tmp_path, 
     assert measured == ["3.mp3", "2.mp3"]
     restarted = Queue(tmp_path, generator)
     detail = await restarted.history_detail("old")
-    assert detail == {"payload": generation_payload(BRIEF), "has_reference": False,
+    assert detail == {"payload": generation_payload(BRIEF), "has_reference": False, "instrumental": False,
                       "elapsed_seconds": 37, "duration_seconds": 97.2, "usage": None}
     assert measured == ["3.mp3", "2.mp3"]
     assert restarted.state()[-1]["status"] == "failed" and generator.submissions == []
