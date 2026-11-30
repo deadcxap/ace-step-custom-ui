@@ -30,15 +30,20 @@ class Queue:
         self.deadline = deadline
         with self._db() as db:
             db.execute("PRAGMA journal_mode=WAL")
+            db.execute("BEGIN IMMEDIATE")
             db.execute("""
                 CREATE TABLE IF NOT EXISTS jobs (
                     seq INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT UNIQUE NOT NULL,
                     request TEXT NOT NULL, brief TEXT NOT NULL, clip TEXT,
                     status TEXT NOT NULL, stage TEXT NOT NULL, error TEXT, progress INTEGER,
                     created_at REAL NOT NULL, submitted_at REAL, ready_at REAL, last_update REAL,
-                    remote_id TEXT, audio_route TEXT, idle_since REAL
+                    remote_id TEXT, audio_route TEXT, idle_since REAL, status_since REAL
                 )
             """)
+            if "status_since" not in {column["name"] for column in db.execute("PRAGMA table_info(jobs)")}:
+                db.execute("ALTER TABLE jobs ADD COLUMN status_since REAL")
+                db.execute(f"""UPDATE jobs SET status_since=COALESCE(last_update, submitted_at, created_at)
+                               WHERE status IN {ACTIVE}""")
             db.execute(f"CREATE UNIQUE INDEX IF NOT EXISTS single_active ON jobs((1)) WHERE status IN {ACTIVE}")
 
     @contextmanager
@@ -77,13 +82,19 @@ class Queue:
     def state(self) -> list[dict]:
         with self._db() as db:
             rows = db.execute("""
-                SELECT id, request, status, stage, error, progress, created_at, ready_at, last_update
+                SELECT id, request, status, stage, error, progress, created_at, ready_at, last_update, status_since
                 FROM jobs WHERE status != 'removed' ORDER BY seq
             """).fetchall()
         jobs = []
         waiting = 0
+        now = time.time()
         for row in rows:
             job = dict(row)
+            since = job.pop("status_since")
+            job["last_response_seconds"] = None
+            if job["status"] in {"running", "timed_out", "finishing"} and since is not None and now - since > 30:
+                if job["last_update"] is not None:
+                    job["last_response_seconds"] = max(0, int(now - job["last_update"]))
             if job["status"] == "finishing":
                 job["status"] = "running"
             job["position"] = None
@@ -160,20 +171,23 @@ class Queue:
             if current:
                 return current, False
             # Commit the submission intent before sending a non-idempotent POST.
+            now = time.time()
             row = db.execute("""
-                UPDATE jobs SET status='running', stage='Отправляем в ACE-Step', submitted_at=?
+                UPDATE jobs SET status='running', stage='Отправляем в ACE-Step', submitted_at=?, status_since=?
                 WHERE seq=(SELECT MIN(seq) FROM jobs WHERE status='queued') RETURNING *
-            """, (time.time(),)).fetchone()
+            """, (now, now)).fetchone()
             return row, row is not None
 
-    def _update(self, seq: int, **values) -> None:
+    def _update(self, row: sqlite3.Row, **values) -> None:
+        if any(key in values and values[key] != row[key] for key in ("status", "stage", "progress")):
+            values["status_since"] = time.time()
         assignments = ", ".join(f"{key}=?" for key in values)
         with self._db() as db:
-            db.execute(f"UPDATE jobs SET {assignments} WHERE seq=?", (*values.values(), seq))
+            db.execute(f"UPDATE jobs SET {assignments} WHERE seq=?", (*values.values(), row["seq"]))
 
     def _ended(self, row: sqlite3.Row, error: str | None = None) -> None:
         now = time.time()
-        self._update(row["seq"], status="failed" if error else "ready",
+        self._update(row, status="failed" if error else "ready",
                      stage="Ошибка" if error else "Готово", progress=None if error else 100,
                      error=error, ready_at=None if error else now, audio_route=None, remote_id=None)
         if row["clip"]:
@@ -191,16 +205,15 @@ class Queue:
             self._ended(row, reason)
         else:
             first_idle = row["idle_since"] if row["idle_since"] is not None else now
-            self._update(row["seq"], idle_since=first_idle if idle else None)
+            self._update(row, idle_since=first_idle if idle else None)
 
     async def _poll(self, row: sqlite3.Row) -> None:
-        seq = row["seq"]
         expired = time.time() - row["submitted_at"] >= self.deadline
         if expired and row["status"] != "timed_out":
-            self._update(seq, status="timed_out", stage=TIMEOUT, error=TIMEOUT, progress=None)
+            self._update(row, status="timed_out", stage=TIMEOUT, error=TIMEOUT, progress=None)
         if not row["remote_id"]:
             if not expired:
-                self._update(seq, stage=LOST, error=LOST)
+                self._update(row, stage=LOST, error=LOST)
             await self._reconcile(row, EXPIRED if expired else "Не удалось подтвердить отправку в ACE-Step.")
             return
         try:
@@ -209,7 +222,7 @@ class Queue:
             if expired:
                 await self._reconcile(row, EXPIRED)
             else:
-                self._update(seq, stage=str(exc), error=str(exc), progress=None)
+                self._update(row, stage=str(exc), error=str(exc), progress=None)
             return
         now = time.time()
         expired = expired or now - row["submitted_at"] >= self.deadline
@@ -217,16 +230,16 @@ class Queue:
             if update.status in (1, 2):
                 self._ended(row, EXPIRED)
             else:
-                self._update(seq, status="timed_out", stage=TIMEOUT, error=TIMEOUT,
+                self._update(row, status="timed_out", stage=TIMEOUT, error=TIMEOUT,
                              progress=None, last_update=now)
                 await self._reconcile(row, EXPIRED)
         elif update.status == 2:
             self._ended(row, "ACE-Step сообщил об ошибке генерации.")
         elif update.status == 1:
-            self._update(seq, status="finishing", stage="Подготавливаем файл", progress=99,
+            self._update(row, status="finishing", stage="Подготавливаем файл", progress=99,
                          audio_route=update.file, error=None, last_update=now)
         else:
-            self._update(seq, progress=update.progress, stage=update.stage, error=None, last_update=now)
+            self._update(row, progress=update.progress, stage=update.stage, error=None, last_update=now)
 
     async def _step(self) -> None:
         row, fresh = self._next()
@@ -236,9 +249,9 @@ class Queue:
             try:
                 clip = self.clips / row["clip"] if row["clip"] else None
                 remote_id = await self.ace.submit(json.loads(row["brief"]), clip)
-                self._update(row["seq"], remote_id=remote_id, stage="Задание принято", last_update=time.time())
+                self._update(row, remote_id=remote_id, stage="Задание принято", last_update=time.time())
             except SubmissionUncertain as exc:
-                self._update(row["seq"], stage=str(exc), error=str(exc))
+                self._update(row, stage=str(exc), error=str(exc))
             except (AceError, ValueError, OSError) as exc:
                 error = str(exc) if isinstance(exc, AceError) else "Не удалось отправить заявку в ACE-Step."
                 self._ended(row, error)

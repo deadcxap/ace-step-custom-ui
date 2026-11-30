@@ -261,9 +261,8 @@ function renderJobs() {
       caption.setAttribute("aria-hidden", "true");
       track.append(progress, caption);
       row.append(track);
-      if (job.last_update) {
-        const ago = Math.max(0, Math.floor(Date.now() / 1000 - job.last_update));
-        row.append(dom("p", "meta", "Последний ответ " + (ago < 2 ? "только что" : ago + " с назад")));
+      if (Number.isInteger(job.last_response_seconds)) {
+        row.append(dom("p", "meta", "Последний ответ генератора " + job.last_response_seconds + " с назад"));
       }
       if (job.error && job.error !== stage) row.append(dom("p", "danger", job.error));
     }

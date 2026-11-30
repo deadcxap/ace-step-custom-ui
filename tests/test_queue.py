@@ -114,6 +114,49 @@ async def test_timeout_holds_slot_until_idle(tmp_path, monkeypatch):
     assert len(generator.submissions) == 2
 
 
+async def test_last_response_visible_only_when_displayed_status_stalls(tmp_path, monkeypatch):
+    now = 1000.0
+    monkeypatch.setattr(queue_module, "time", SimpleNamespace(time=lambda: now))
+    generator = Generator()
+    queue = Queue(tmp_path, generator)
+    queue.enqueue("song", "Песня", BRIEF)
+    await queue._step()
+    await queue._step()
+    now += 30
+    await queue._step()  # The same stage and percentage still count as a response.
+    assert queue.state()[0]["last_response_seconds"] is None
+    now += 7
+    resumed = Queue(tmp_path, generator)
+    assert resumed.state()[0]["last_response_seconds"] == 7
+    await resumed._step()
+    assert resumed.state()[0]["last_response_seconds"] == 0
+    generator.updates["1"] = JobUpdate(0, "Создаём аудиокоды", 51)
+    await resumed._step()
+    assert resumed.state()[0]["last_response_seconds"] is None
+    now += 31
+    generator.updates["1"] = JobUpdate(0, "Генерируем музыку", 51)
+    await resumed._step()
+    assert resumed.state()[0]["last_response_seconds"] is None
+
+
+async def test_running_job_from_older_database_keeps_last_contact(tmp_path, monkeypatch):
+    now = 1000.0
+    monkeypatch.setattr(queue_module, "time", SimpleNamespace(time=lambda: now))
+    generator = Generator()
+    queue = Queue(tmp_path, generator)
+    queue.enqueue("song", "Песня", BRIEF)
+    await queue._step()
+    await queue._step()
+    with queue._db() as db:
+        db.execute("ALTER TABLE jobs DROP COLUMN status_since")
+    now += 42
+    migrated = Queue(tmp_path, generator)
+    assert migrated.state()[0]["last_response_seconds"] == 42
+    await migrated._step()
+    assert migrated.state()[0]["last_response_seconds"] == 0
+    assert len(generator.submissions) == 1
+
+
 async def test_uncertain_ack_is_not_retried_and_unreachable_is_visible(tmp_path, monkeypatch):
     now = 1000.0
     monkeypatch.setattr(queue_module, "time", SimpleNamespace(time=lambda: now))

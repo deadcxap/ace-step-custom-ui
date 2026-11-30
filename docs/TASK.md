@@ -97,8 +97,10 @@ its first list item can contain `stage` and fractional `progress`. Show the
 reported percentage alongside the translated stage. The labels observed during
 the manual check, in order, are «Подготавливаем музыкальные параметры»,
 «Создаём аудиокоды», «Подготавливаем данные для генерации», «Генерируем музыку», «Декодируем аудио» and
-«Подготавливаем файл». Polls can skip short stages. When progress is absent,
-show activity and time since the last response. The outer `progress_text` can
+«Подготавливаем файл». Polls can skip short stages. Show activity when progress
+is absent. Show «Последний ответ генератора N с назад» only after the visible
+stage and percentage have stayed the same for more than 30 seconds. Count N
+from the last successful generator reply. The outer `progress_text` can
 contain a process-wide log message. Completed items have `file`, `prompt`,
 `lyrics` and `metas`; show «Готово» when the file is available to the player.
 
