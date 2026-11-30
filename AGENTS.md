@@ -25,6 +25,30 @@ points reward, visible order queue). Keep the order queue a separate module.
    mocks in automated tests. Call the live API only for a deliberate manual
    check, one request at a time, and say so before doing it.
 
+## Git workflow
+- Make a local commit for each logical change. Include its tests and related
+  documentation. Write a clear English commit message describing the change.
+- Push commits or tags to the remote only on the user's explicit instruction.
+  Create a Git tag only when the user requests that tag. Approval of a stage
+  or permission to create a local tag does not authorize a push.
+- Before developing a feature outside the original plan in `docs/TASK.md`,
+  ask the user for the branch name. Create that branch and develop the feature
+  there.
+
+## Versions and releases
+- Numbered releases use Git tags of the form `vMAJOR.MINOR.PATCH`. Start with
+  `v0.1.0`. Release `v1.0.0` once the base development plan is complete.
+- Feature milestones use `feature/<feature-name>/<number>` Git tags, for
+  example `feature/audio-editor/1`. The number is local to that feature.
+- On a published numbered Git tag, CI runs the tests, publishes the GHCR image
+  under the same version tag, and creates a GitHub Release with the list of
+  changes. The highest released version owns the `latest` image tag.
+- A published feature tag produces a GitHub prerelease with the list of changes.
+  The most recent feature tag owns the `dev` image tag.
+- On a push to a branch other than `main`, publish the tested image under
+  a Docker-compatible tag derived from the branch name. Branch pushes to
+  `main` and pull requests run tests only. Omit commit-hash image tags.
+
 ## ACE-Step API (verified 2026-11-30)
 - The backend reads the base URL and key from `ACE_API_URL` and `ACE_API_KEY`.
 - In WSL the Windows host is the default gateway (`ip route show default`).
