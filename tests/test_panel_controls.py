@@ -1,0 +1,148 @@
+"""Browser regressions for editing and dismissing the streamer's panels."""
+
+import asyncio
+import io
+import socket
+import wave
+
+import pytest
+import uvicorn
+
+from app.config import Settings
+from app.main import create_app
+from tests.fakes import FakeServices
+
+pw = pytest.importorskip("playwright.async_api", reason="Install the browser test extra to run Chromium tests")
+
+
+@pytest.fixture
+async def studio(tmp_path):
+    config = Settings(tmp_path, "http://ace.invalid", "fake", "fake", "demo/model", "demo", "demo")
+    app = create_app(config, transport=FakeServices().transport())
+    server = uvicorn.Server(uvicorn.Config(app, log_level="error"))
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        url = f"http://127.0.0.1:{sock.getsockname()[1]}"
+        task = asyncio.create_task(server.serve(sockets=[sock]))
+        try:
+            async with asyncio.timeout(5):
+                while not server.started:
+                    await asyncio.sleep(0.02)
+            async with pw.async_playwright() as playwright:
+                browser = await playwright.chromium.launch()
+                page = await browser.new_page(base_url=url, viewport={"width": 960, "height": 800})
+                await page.request.post("/login", form={"username": "demo", "password": "demo"})
+                await page.goto("/")
+                yield page
+                await browser.close()
+        finally:
+            server.should_exit = True
+            await task
+
+
+async def test_status_popover_and_click_outside_dirty_settings(studio):
+    page = studio
+    await page.locator("#connection").click()
+    await pw.expect(page.locator("#health-popover:popover-open")).to_be_visible()
+    await pw.expect(page.locator("dialog:modal")).to_have_count(0)
+    # The same outside click dismisses the popover and opens the chosen control.
+    await page.locator("#open-settings").click()
+    await pw.expect(page.locator("#health-popover")).to_be_hidden()
+    editor = page.locator("#settings-dialog")
+    await page.mouse.click(2, 2)
+    await pw.expect(editor).to_be_hidden()
+
+    await page.locator("#open-settings").click()
+    await page.locator("#setting-autoplay").check()
+    await page.mouse.click(2, 2)
+    warning = page.get_by_role("dialog", name="Изменения не сохранятся")
+    await pw.expect(warning).to_be_visible()
+    await page.mouse.click(2, 2)
+    await pw.expect(warning).to_be_hidden()
+    await pw.expect(editor).to_be_visible()
+    await pw.expect(page.locator("#setting-autoplay")).to_be_checked()
+    await page.keyboard.press("Escape")
+    await warning.locator("#confirm-accept").click()
+    await pw.expect(editor).to_be_hidden()
+    await page.locator("#open-settings").click()
+    await pw.expect(page.locator("#setting-autoplay")).not_to_be_checked()
+
+
+@pytest.fixture
+async def editor_with_file(studio):
+    page = studio
+    await page.locator("#request").fill("Песня про кота")
+    await page.locator("#create-draft").click()
+    await page.locator("#open-reference").click()
+    audio = io.BytesIO()
+    with wave.open(audio, "wb") as wav:
+        wav.setparams((1, 2, 8000, 0, "NONE", ""))
+        wav.writeframes(bytes(3 * 8000 * 2))
+    await page.locator("#reference-title").evaluate("""(title, bytes) => {
+        const transfer = new DataTransfer();
+        transfer.items.add(new File([new Uint8Array(bytes)], "sample.wav", {type: "audio/wav"}));
+        title.dispatchEvent(new DragEvent("dragover", {bubbles: true, cancelable: true, dataTransfer: transfer}));
+        title.dispatchEvent(new DragEvent("drop", {bubbles: true, cancelable: true, dataTransfer: transfer}));
+    }""", list(audio.getvalue()))
+    return page
+
+
+async def test_reference_drop_on_heading_and_return_to_unsaved_selection(editor_with_file):
+    page = editor_with_file
+    play = page.get_by_role("button", name="Воспроизвести выделенный фрагмент")
+    stop = page.get_by_role("button", name="Остановить прослушивание")
+    await pw.expect(play).to_be_enabled()
+    await pw.expect(stop).to_be_disabled()
+    await play.click()
+    await pw.expect(stop).to_be_enabled()
+    await stop.click()
+    await pw.expect(stop).to_be_disabled()
+    await page.locator("#clip-start").fill("0,5")
+    await page.locator("#clip-end").fill("2.8")
+    await page.locator("#clip-end").press("Tab")
+    await page.mouse.click(2, 2)
+    warning = page.get_by_role("dialog", name="Изменения не сохранятся")
+    await pw.expect(warning).to_be_visible()
+    await page.keyboard.press("Escape")
+    await pw.expect(warning).to_be_hidden()
+    await pw.expect(page.locator("#clip-start")).to_have_value("0,5")
+    await pw.expect(page.locator("#clip-end")).to_have_value("2,8")
+    await pw.expect(page.locator("#clip-duration")).to_contain_text("2,3")
+    await page.locator("#apply-reference").click()
+    await pw.expect(page.locator("#reference-dialog")).to_be_hidden()
+    await pw.expect(page.locator("#open-reference")).to_have_attribute("data-selected", "true")
+    await page.locator("#open-reference").click()
+    await pw.expect(play).to_be_enabled()
+    await pw.expect(page.locator("#clip-duration")).to_have_text("2,3")
+    await page.locator("#waveform").click()
+    await pw.expect(stop).to_be_enabled()
+    await pw.expect(page.locator("#ref-playhead")).to_be_visible()
+    # Auditioning the attached clip leaves its selection unchanged.
+    await page.mouse.click(2, 2)
+    await pw.expect(page.locator("#reference-dialog")).to_be_hidden()
+    await page.locator("#open-reference").click()
+    await pw.expect(play).to_be_enabled()
+    await page.locator("#clip-end").fill("1,0")
+    await page.mouse.click(2, 2)
+    await warning.get_by_role("button", name="Закрыть без сохранения").click()
+    await page.locator("#open-reference").click()
+    await pw.expect(page.locator("#clip-end")).to_have_value("2,3")
+    await page.keyboard.press("Escape")
+    await page.locator("#remove-reference").click()
+    await pw.expect(page.locator("#open-reference")).to_have_attribute("data-selected", "false")
+
+
+async def test_retry_attaching_a_preset_after_draft_save_fails(editor_with_file):
+    page = editor_with_file
+    await page.locator("#preset-name").fill("Пример")
+    await page.route("**/api/drafts/*", lambda route: route.fulfill(
+        status=503, json={"detail": "Не удалось сохранить черновик."}
+    ), times=1)
+    await page.locator("#apply-reference").click()
+    await pw.expect(page.locator("#ref-error")).to_be_visible()
+    await pw.expect(page.locator("#open-reference")).to_have_attribute("data-selected", "false")
+    await page.locator("#apply-reference").click()
+    await pw.expect(page.locator("#reference-dialog")).to_be_hidden()
+    await pw.expect(page.locator("#open-reference")).to_have_attribute("data-selected", "true")
+    state = await (await page.request.get("/api/state")).json()
+    assert [preset["id"] for preset in state["presets"]] == [state["drafts"][0]["reference_id"]]

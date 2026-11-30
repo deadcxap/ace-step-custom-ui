@@ -36,10 +36,37 @@ async function api(path, method = "GET", data) {
   }
   return result;
 }
-function action(text, className, fn) {
+let finishConfirmation;
+function confirmAction(title, description, label, cancelLabel = "Отмена") {
+  const dialog = el("confirmation");
+  if (finishConfirmation) return Promise.resolve(false);
+  const opener = document.activeElement;
+  el("confirm-title").textContent = title;
+  el("confirm-description").textContent = description;
+  el("confirm-cancel").textContent = cancelLabel;
+  el("confirm-accept").textContent = label;
+  return new Promise(resolve => {
+    finishConfirmation = accepted => {
+      dialog.close();
+      finishConfirmation = null;
+      if (document.activeElement === document.body) {
+        (opener?.isConnected && opener !== document.body ? opener : el("request")).focus({preventScroll: true});
+      }
+      resolve(accepted);
+    };
+    dialog.showModal();
+  });
+}
+el("confirmation").querySelector("form").addEventListener("submit", event => {
+  event.preventDefault();
+  finishConfirmation?.(event.submitter?.value === "confirm");
+});
+
+function action(text, className, fn, confirmation) {
   const button = dom("button", className, text);
   button.type = "button";
   button.addEventListener("click", async () => {
+    if (confirmation && !await confirmAction(...confirmation)) return;
     button.disabled = true;
     try { message("error"); await fn(); }
     catch (error) { report(error); }
@@ -215,10 +242,10 @@ el("request-form").addEventListener("submit", async event => {
 });
 async function changeDraft(operation) {
   if (!selectedDraft || draftBusy) return;
-  if (operation === "approve" && !el("brief-form").reportValidity()) return;
-  if (operation === "regenerate" && !window.confirm("Заменить текущий текст и настройки новым черновиком?")) return;
-  if (operation === "discard" && !window.confirm("Отбросить этот черновик?")) return;
   const id = selectedDraft;
+  if (operation === "regenerate" && !await confirmAction("Пересоздать черновик?", "Текст песни и музыкальные параметры будут заменены новым вариантом.", "Пересоздать")) return;
+  if (operation === "discard" && !await confirmAction("Отбросить черновик?", state.drafts.find(draft => draft.id === id)?.request || "Черновик будет удалён.", "Отбросить")) return;
+  if (id !== selectedDraft) return;
   const payload = draftPayload();
   clearTimeout(saveTimer);
   setDraftBusy(true);
@@ -298,10 +325,8 @@ function renderJobs() {
       actions.append(download);
     }
     if (job.deletable) actions.append(action("Удалить", "text-btn danger", async () => {
-      if (window.confirm("Удалить эту запись и связанный с ней трек?")) {
-        await api("/api/history/" + encoded(job.id), "DELETE"); await refresh();
-      }
-    }));
+      await api("/api/history/" + encoded(job.id), "DELETE"); await refresh();
+    }, [job.status === "ready" ? "Удалить запись и аудиофайл?" : "Удалить запись из истории?", job.request, "Удалить"]));
     row.append(info, actions);
     return row;
   });
@@ -318,7 +343,7 @@ function updateRows(id, rows, emptyText) {
   if (old.length !== children.length || children.some((child, index) => !child.isEqualNode(old[index]))) node.replaceChildren(fragment);
 }
 el("clear-history").addEventListener("click", async () => {
-  if (!window.confirm("Удалить всю историю и сохранённые треки? Вернуть их будет невозможно.")) return;
+  if (!await confirmAction("Очистить историю?", "Все завершённые записи и сохранённые аудиофайлы будут удалены.", "Очистить историю")) return;
   try { await api("/api/history", "DELETE"); await refresh(); } catch (error) { report(error); }
 });
 
@@ -406,24 +431,80 @@ el("player").addEventListener("ended", nextSong);
 el("player").addEventListener("play", () => { stagedForManual = false; el("player").closest("section").classList.add("playing"); el("player-status").textContent = ""; });
 el("player").addEventListener("pause", () => el("player").closest("section").classList.remove("playing"));
 el("player").addEventListener("ended", () => el("player").closest("section").classList.remove("playing"));
-function configureSettings() {
-  el("setting-sound").value = state.settings.sound;
-  el("setting-autoplay").checked = state.settings.autoplay;
-}
+let settingsAtOpen;
 el("open-settings").addEventListener("click", () => {
-  configureSettings(); message("settings-error"); el("settings-dialog").showModal();
+  settingsAtOpen = {...state.settings};
+  el("setting-sound").value = settingsAtOpen.sound;
+  el("setting-autoplay").checked = settingsAtOpen.autoplay;
+  message("settings-error");
+  el("settings-dialog").showModal();
 });
 el("test-sound").addEventListener("click", () => playSignal(el("setting-sound").value, true).catch(error => report(error,"settings-error")));
 el("settings-form").addEventListener("submit", async event => {
   event.preventDefault();
+  const fields = el("settings-fields");
+  if (fields.disabled) return;
   const settings = {sound: el("setting-sound").value, autoplay: el("setting-autoplay").checked};
+  const close = el("settings-dialog").querySelector("[data-close]");
+  fields.disabled = true;
+  close.disabled = true;
   try {
     await api("/api/settings", "PUT", settings); state.settings = settings;
-    el("settings-dialog").close(); await refresh();
-  } catch (error) { report(error, "settings-error"); }
+    el("settings-dialog").close();
+  } catch (error) {
+    report(error, "settings-error");
+    return;
+  } finally {
+    fields.disabled = false;
+    close.disabled = false;
+  }
+  await refresh();
 });
-for (const button of document.querySelectorAll("[data-close]")) {
-  button.addEventListener("click", () => el(button.dataset.close).close());
+
+async function dismissDialog(dialog) {
+  if (dialog.id === "confirmation") {
+    finishConfirmation?.(false);
+    return;
+  }
+  let unsaved = false;
+  if (dialog.id === "settings-dialog") {
+    if (el("settings-fields").disabled) return;
+    unsaved = el("setting-sound").value !== settingsAtOpen.sound ||
+              el("setting-autoplay").checked !== settingsAtOpen.autoplay;
+  } else if (dialog.id === "reference-dialog") {
+    if (savingReference) return;
+    unsaved = referenceHasUnsavedChanges();
+  }
+  if (unsaved && !await confirmAction("Изменения не сохранятся", "Закрыть окно и сбросить изменения?",
+                                       "Закрыть без сохранения", "Продолжить редактирование")) return;
+  dialog.close();
+}
+
+function isBackdrop(event, dialog) {
+  if (event.target !== dialog) return false;
+  const bounds = dialog.getBoundingClientRect();
+  return event.clientX < bounds.left || event.clientX >= bounds.right ||
+         event.clientY < bounds.top || event.clientY >= bounds.bottom;
+}
+
+for (const dialog of document.querySelectorAll("dialog")) {
+  const close = dialog.querySelector("[data-close]");
+  close?.addEventListener("click", () => dismissDialog(dialog));
+  dialog.addEventListener("cancel", event => {
+    event.preventDefault();
+    dismissDialog(dialog);
+  });
+  // A selection drag that finishes on the backdrop must keep the editor open.
+  let backdropPress = false;
+  dialog.addEventListener("pointerdown", event => {
+    backdropPress = event.isPrimary && event.button === 0 && isBackdrop(event, dialog);
+    if (backdropPress) event.preventDefault();
+  });
+  dialog.addEventListener("pointercancel", () => { backdropPress = false; });
+  dialog.addEventListener("click", event => {
+    if (backdropPress && isBackdrop(event, dialog)) dismissDialog(dialog);
+    backdropPress = false;
+  });
 }
 
 const serviceNames = {app: "Панель в Docker", ace: "ACE-Step", openrouter: "OpenRouter"};
@@ -539,6 +620,7 @@ let previewFrame = null;
 let playheadSeconds = 0;
 let savingReference = false;
 let referenceLoading = null;
+let attachedOnOpen = null;
 let preparedReference = null;
 
 function stopPreview() {
@@ -771,6 +853,13 @@ function enteredBounds() {
   const boundedEnd = roundSeconds(limit) === 0 ? limit : Math.min(limit, end);
   return start < boundedEnd && boundedEnd - start <= maxClipLength + 1e-9 ? [start, boundedEnd] : null;
 }
+function referenceHasUnsavedChanges() {
+  if (referenceSource?.file || (referenceSource?.id || null) !== attachedOnOpen) return true;
+  if (el("preset-name").value.trim() || el("ref-consent").checked) return true;
+  if (!referenceBuffer) return false;
+  const bounds = enteredBounds();
+  return !bounds || bounds[0] !== 0 || bounds[1] !== Math.min(maxSelectionEnd(), maxClipLength);
+}
 function readBounds(writeInputs = false) {
   if (!referenceBuffer) return false;
   const bounds = enteredBounds();
@@ -896,7 +985,6 @@ el("reference-form").addEventListener("submit", async event => {
     el("ref-file").disabled = false; el("ref-presets").disabled = false;
   }
 });
-el("reference-dialog").addEventListener("cancel", event => { if (savingReference) event.preventDefault(); });
 document.querySelector('form[action="/logout"]').addEventListener("submit", () => {
   try {
     for (const key of Object.keys(sessionStorage)) if (key.startsWith("studio.")) sessionStorage.removeItem(key);

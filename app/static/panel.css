@@ -59,6 +59,11 @@ h2 { font-size: clamp(1.16rem,2vw,1.48rem); line-height: 1.2; font-weight: 675; 
 .health-service-name { display: flex; justify-content: space-between; gap: .5rem; flex-wrap: wrap; align-items: baseline; font-weight: 650; }
 .health-label { color: var(--signal); font-size: .82rem; font-weight: 500; }
 .health-lines .meta { margin-top: .25rem; }
+.confirm-description { margin: .8rem 0 1.5rem; max-height: 45vh; overflow: auto; overflow-wrap: anywhere; line-height: 1.5; color: var(--muted); }
+.confirm-actions { justify-content: flex-end; }
+#confirm-accept { color: var(--danger); background: #3d2c29; border-color: #754840; }
+#confirm-accept:hover { background: #50322d; }
+[aria-invalid="true"] { outline: 2px solid var(--danger); }
 .workspace { display: grid; grid-template-columns: minmax(0, 1.5fr) minmax(0, 1fr); gap: 1.15rem; }
 .column,.stack { display: grid; align-content: start; gap: 1rem; min-width: 0; }
 .column { gap: 1.15rem; }

@@ -2,7 +2,7 @@
 <html lang="ru"><head>
   <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="theme-color" content="#191c1b"><title>Пульт эфира · ACE-Step Studio</title>
-  <link rel="stylesheet" href="/static/panel.css"><script defer src="/static/panel.js"></script>
+  <link rel="stylesheet" href="/static/panel.css"><script defer src="/static/form-validation.js"></script><script defer src="/static/panel.js"></script>
 </head><body>
   <header class="masthead"><div class="shell mast-inner">
     <div class="brand"><span class="brand-mark" aria-hidden="true"><i></i><i></i><i></i><i></i></span>ACE-Step <b>Studio</b></div>
@@ -23,7 +23,7 @@
     <div class="workspace">
       <div class="column">
         <section class="panel compose-panel"><h2>Новая заявка</h2>
-          <form id="request-form" class="stack">
+          <form id="request-form" class="stack" data-validation-message="error">
             <label for="request">О чём будет песня?</label>
             <textarea id="request" rows="3" maxlength="4000" placeholder="Тяжёлый металл про кота, который проспал работу…" required></textarea>
             <div class="actions"><button class="primary" id="create-draft" type="submit">Создать черновик</button><span class="hint" id="request-status" role="status"></span></div>
@@ -33,7 +33,7 @@
           <div class="section-head"><h2>Черновик</h2><span id="save-status" class="hint" role="status"></span></div>
           <label id="draft-picker-label" hidden>Выбрать черновик<select id="draft-picker"></select></label>
           <p class="request-quote" id="draft-request"></p>
-          <form id="brief-form"><fieldset id="brief-fields" class="stack">
+          <form id="brief-form" data-validation-message="error"><fieldset id="brief-fields" class="stack">
             <label>Стиль и звучание<textarea id="brief-style" maxlength="4000" lang="en" rows="2" required></textarea></label>
             <div class="brief-params">
               <label>Темп, BPM<input id="brief-bpm" type="number" min="60" max="180" required></label>
@@ -61,19 +61,27 @@
       <div id="history"><p class="empty">Загрузка истории…</p></div>
     </section>
   </main>
-  <dialog id="settings-dialog"><div class="dialog-body">
-    <div class="section-head"><h2>Настройки звука</h2><button type="button" class="close-btn" data-close="settings-dialog" aria-label="Закрыть">×</button></div>
-    <form id="settings-form" class="stack">
+  <dialog id="confirmation" aria-labelledby="confirm-title" aria-describedby="confirm-description"><div class="dialog-body">
+    <h2 id="confirm-title"></h2>
+    <p id="confirm-description" class="confirm-description"></p>
+    <form method="dialog" class="actions confirm-actions">
+      <button value="cancel" id="confirm-cancel" autofocus>Отмена</button>
+      <button value="confirm" id="confirm-accept"></button>
+    </form>
+  </div></dialog>
+  <dialog id="settings-dialog" aria-labelledby="settings-heading"><div class="dialog-body">
+    <div class="section-head"><h2 id="settings-heading">Настройки звука</h2><button type="button" class="close-btn" data-close="settings-dialog" aria-label="Закрыть">×</button></div>
+    <form id="settings-form"><fieldset class="stack" id="settings-fields">
       <label>Сигнал готовности<select id="setting-sound"><option value="chime">Перезвон</option><option value="bell">Колокольчик</option><option value="off">Без звука</option></select></label>
       <div><button type="button" id="test-sound">Проверить звук</button></div>
       <label class="check-label"><input type="checkbox" id="setting-autoplay">Автоматически проигрывать готовые песни</label>
       <p id="settings-error" class="notice error" role="alert" hidden></p>
       <div class="actions"><button class="primary" type="submit">Сохранить</button></div>
-    </form>
+    </fieldset></form>
   </div></dialog>
   <dialog id="reference-dialog" aria-labelledby="reference-title"><div class="dialog-body">
     <div class="section-head"><h2 id="reference-title">Аудиореференс</h2><button type="button" class="close-btn" data-close="reference-dialog" aria-label="Закрыть">×</button></div>
-    <form id="reference-form" class="stack">
+    <form id="reference-form" class="stack" data-validation-message="ref-error">
       <div class="ref-sources"><label>Аудиофайл<input type="file" id="ref-file" accept="audio/*,.flac,.ogg,.wav,.mp3,.m4a,.opus"></label>
       <label>Сохранённый пресет<select id="ref-presets"><option value="">Выберите пресет</option></select></label></div>
       <p class="hint">Перетащите аудиофайл в любую часть окна. Рекомендуемая длина отрывка — <strong>10–30 секунд</strong>.</p>

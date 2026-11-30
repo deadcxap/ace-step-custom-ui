@@ -46,6 +46,9 @@ settings page will also cover Twitch configuration and admin user management
 ## Requirements
 - UI language: Russian. Simple controls; it is used during a live
   stream with one hand on other things.
+- A click outside a dialog dismisses it. If the editor has unapplied changes,
+  show an in-panel confirmation and let the user continue editing without losing
+  those changes. A click outside the confirmation cancels the dismissal.
 - A single status light opens a nonmodal popover next to the light with the
   availability of the panel, ACE-Step and OpenRouter. The first three consecutive
   failures turn the affected service yellow and the fourth turns it red. The
