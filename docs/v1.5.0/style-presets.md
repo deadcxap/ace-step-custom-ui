@@ -1,8 +1,8 @@
 # Каталог музыкальных стилей для v1.5.0
 
-На согласование предложены 11 жанровых категорий и 45 пресетов. Заголовок раздела соответствует первому списку «Жанр», название пресета — второму списку «Поджанр». По кнопке «Подставить стиль» английский текст выбранной строки целиком попадает в поле «Стиль и звучание».
+На согласование предложены 65 пресетов в 15 жанровых категориях. Ниже сначала идут 45 пресетов для песен с вокалом в 11 категориях, затем 20 инструментальных в четырёх категориях. Заголовок раздела соответствует первому списку «Жанр», название пресета — второму списку «Поджанр».
 
-Каждый пресет задаёт инструменты, ритм, вокал и характер записи. Если для конкретной песни нужен другой голос, его можно изменить прямо в этом поле. Темп, размер, язык, длительность и текст песни задаются в своих полях черновика.
+Чекбокс «Инструментал (без вокала)» определяет, какой набор предлагает помощник. Кнопка «Подставить стиль» переносит английскую строку выбранного пресета в поле «Стиль и звучание». Это поле также принимает собственное описание любого жанра. В вокальных пресетах указана манера пения, в инструментальных — какой инструмент ведёт тему и как развивается аранжировка. Темп, размер и длительность задаются отдельно.
 
 ## Рок
 
@@ -81,3 +81,35 @@
 - **Босанова** — `bossa nova, nylon-string guitar chords, soft upright bass, cross-stick snare taps, syncopated guitar pulse, intimate female lead vocals, unhurried warmth, delicate close-miked detail`
 - **Бачата** — `traditional bachata, bright requinto guitar fills, syncopated rhythm guitar, rounded electric bass, scraping guira pulse, bongo accents, yearning male tenor vocals, bittersweet sway, clear acoustic string tone`
 - **Кумбия** — `accordion cumbia, darting accordion phrases, bouncing electric bass, scraping guacharaca, hand-drum offbeats, lilting female lead vocals, playful dance energy, earthy live ensemble sound`
+
+## Акустический инструментал
+
+- **Камерная неоклассика** — `neoclassical chamber music, felt piano repeating a rising motif, bowed cello taking up the theme, muted viola counterlines, gently shifting accents, instrumental, quiet expectancy, close string resonance, natural recital-room decay`
+- **Фолк-гитара фингерстайл** — `fingerstyle acoustic folk, alternating thumb bass, treble melody picked on steel strings, ringing open strings, palm taps between phrases, instrumental, easygoing warmth, close-miked wood resonance`
+- **Фортепианный регтайм** — `classic piano ragtime, upright piano solo, left-hand bass leaps, clipped chord responses, syncopated right-hand tune, contrasting trio strain, instrumental, mischievous bounce, bright percussive room sound`
+- **Модальный джаз квартета** — `modal jazz, tenor saxophone stating a spare motif, quartal piano voicings, walking double bass, swinging ride cymbal, saxophone and piano trading phrases, instrumental, searching late-night mood, intimate club acoustics`
+- **Танго-нуэво** — `tango nuevo, bandoneon carrying a winding theme, violin slides, sharply accented piano chords, plucked double bass, sudden ensemble stops, instrumental, restless elegance, dry close ensemble sound`
+
+## Инструментальный рок и саундтреки
+
+- **Сёрф-рок** — `instrumental surf rock, tremolo-picked guitar melody, palm-muted rhythm guitar, tumbling floor tom fills, pounding backbeat, sliding lead guitar answers, sunlit urgency, splashy spring reverb`
+- **Пост-рок с нарастанием** — `instrumental post-rock, clean delay guitar repeating a motif, bowed electric guitar swells, bass entering underneath, tom rolls building to cymbal crashes, full-band crescendo, hard-won release, wide stage ambience`
+- **Приключенческий оркестровый саундтрек** — `orchestral adventure score, horns carrying a broad theme, rapid spiccato strings, flutes echoing the horn motif, timpani marking transitions, instrumental, buoyant forward motion, expansive scoring-stage acoustics`
+- **Камерный детективный саундтрек** — `chamber mystery score, bass clarinet tracing a crooked motif, pizzicato cello footsteps, dry prepared piano taps, irregular pauses between phrases, instrumental, sly suspense, close dark room tone`
+- **Игровой чиптюн** — `instrumental chip music, pulse-wave lead trading phrases with a square-wave counterline, stepping triangle bass, quick ornament runs, noise-channel snare ticks, looping turnaround, playful arcade energy, crisp chip timbre`
+
+## Клубная электроника без вокала
+
+- **Детройт-техно** — `Detroit techno, interlocking synth stabs, springy sequenced bass, metallic ride patterns, steady kick pulse, short filter sweeps opening the hook, instrumental, cool machine funk, tight spacious mix`
+- **Эйсид-хаус** — `acid house, squelching resonant bass sequence, sliding accented notes, dry handclaps, open hi-hat lifts, cutoff rising across repeated phrases, instrumental, restless dance-floor tension, raw drum-machine sound`
+- **Пситранс** — `psytrance, rolling offbeat synth bass, spiraling resonant arpeggios, short answering synth chirps, tight kick drum, sudden gated breaks, instrumental, kinetic tension, sharply separated stereo layers`
+- **Атмосферный джангл** — `atmospheric jungle, hovering glassy pads, deep sustained sub bass, finely sliced breakbeats, ghost snares and ride splashes, instrumental, weightless nocturnal drift, spacious delay tails`
+- **Британский тустеп-гэридж** — `two-step UK garage, chopped electric piano chords, rubbery sub bass answering the keys, skipping kick placements, swung hi-hats and rim clicks, instrumental, playful bounce, clipped bright drum mix`
+
+## Эмбиент и электронные биты без вокала
+
+- **Космический эмбиент** — `space ambient, slowly shifting synthesizer drones, distant bell harmonics, low swells rising under sustained chords, free-floating pulse, instrumental, patient wonder, long diffuse reverb, wide dark stereo field`
+- **Даунтемпо** — `instrumental downtempo, muted electric bass motif, tremolo keys answering in short phrases, brushed electronic snare, unhurried broken beat, filtered percussion drifting between phrases, dusky calm, soft tape saturation`
+- **Лоу-фай хип-хоп** — `instrumental lo-fi hip hop, chopped jazz piano loop, muted bass plucks, off-grid kick and snare, soft rim accents, shifting sample chops, sleepy warmth, dusty sampler texture`
+- **Инструментальный ретровейв** — `instrumental retrowave, portamento synth lead, pulsing octave bass, arpeggio answering the hook, gated electronic snare, steady driving kick, night-drive exhilaration, glossy analog shimmer`
+- **Глитч-электроника** — `glitch electronica, granular plucked synth motif, fragmented digital bass, stuttering micro-edits, displaced kick accents, clicks snapping into a repeating groove, instrumental, curious tension, crisp stereo detail`
