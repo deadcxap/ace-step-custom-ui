@@ -101,7 +101,9 @@ h2 { font-size: clamp(1.16rem,2vw,1.48rem); line-height: 1.2; font-weight: 675; 
 #player-status:not(:empty) { margin-top: .5rem; }
 #player-lyrics { margin-top: 1rem; border-top: 1px solid var(--line); padding-top: .85rem; }
 #player-lyrics-content { max-height: 24rem; overflow-y: auto; }
-#player-lyrics h3,.history-content h3 { margin: 0 0 .4rem; font-size: .9rem; }
+#player-lyrics summary { width: fit-content; color: var(--accent); cursor: pointer; font-weight: 600; }
+#player-lyrics[open] summary { margin-bottom: .45rem; }
+.history-content h3 { margin: 0 0 .4rem; font-size: .9rem; }
 .song-text { white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.6; }
 .audio-mark { height: 1.45rem; gap: 3px; } .audio-mark i { height: .45rem; background: #818a79; } .audio-mark i:nth-child(2),.audio-mark i:nth-child(4) { height: .85rem; } .audio-mark i:nth-child(3) { height: 1.3rem; }
 .playing .audio-mark i { background: var(--green); animation: meter .7s ease-in-out infinite alternate; } .playing .audio-mark i:nth-child(2n) { animation-delay: -.35s; }

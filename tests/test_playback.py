@@ -198,3 +198,23 @@ async def test_history_distinguishes_free_tiny_and_unreported_costs(studio):
     await pw.expect(metrics.nth(2)).to_contain_text("Токены OpenRouter — нет данных · Стоимость — нет данных")
     await pw.expect(metrics.nth(1)).to_contain_text("Токены OpenRouter — 0 · Стоимость — 0,00")
     await pw.expect(metrics.nth(0)).to_contain_text("Стоимость — < 0,00000001")
+
+
+async def test_player_keeps_lyrics_collapsed_across_songs(studio):
+    page = studio
+    await submit_song(page, "Первый трек", "[Verse]\nПервый куплет")
+    text = page.locator("#player-lyrics-content")
+    await pw.expect(text).to_have_text("Первый куплет")
+    player = page.locator("#player")
+    await player.evaluate("p => { p.currentTime = 0.5; }")
+    toggle = page.locator("#player-lyrics summary")
+    await toggle.click()
+    await pw.expect(text).to_be_hidden()
+    assert await player.evaluate("p => p.paused && p.currentTime >= 0.49")
+    await submit_song(page, "Второй трек", "[Verse]\nДругой куплет")
+    row = page.locator(".history-row").filter(has_text="Второй трек")
+    await row.get_by_role("button", name="Слушать").click()
+    await pw.expect(text).to_be_hidden()
+    await toggle.press("Enter")
+    await pw.expect(text).to_be_visible()
+    await pw.expect(text).to_have_text("Другой куплет")
