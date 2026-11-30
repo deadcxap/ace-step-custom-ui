@@ -40,10 +40,11 @@
               <label>Темп, BPM<input id="brief-bpm" type="number" min="60" max="180" required></label>
               <label>Размер<select id="brief-time"><option>2</option><option>3</option><option>4</option><option>6</option></select></label>
               <label>Длина, с<input id="brief-duration" type="number" min="10" max="600" step="1" placeholder="Авто" aria-describedby="duration-hint"></label>
-              <label>Язык вокала<select id="brief-language"><option value="ru">Русский</option><option value="en">Английский</option></select></label>
+              <label id="language-field">Язык вокала<select id="brief-language"><option value="ru">Русский</option><option value="en">Английский</option></select></label>
             </div>
-            <p id="duration-hint" class="hint">Оставьте длину пустой, чтобы ACE-Step подобрал её по тексту песни.</p>
-            <label>Текст песни<textarea id="brief-lyrics" rows="9" maxlength="20000" required></textarea></label>
+            <p id="duration-hint" class="hint">Оставьте длину пустой для автоматического выбора.</p>
+            <label class="check-label"><input type="checkbox" id="brief-instrumental">Инструментал (без вокала)</label>
+            <label id="lyrics-field">Текст песни<textarea id="brief-lyrics" rows="9" maxlength="20000" required></textarea></label>
             <div class="reference-row"><button type="button" id="open-reference" aria-haspopup="dialog" aria-controls="reference-dialog">Аудиореференс</button><span class="hint" id="ref-label" hidden></span><button type="button" id="remove-reference" class="text-btn" hidden>Убрать</button></div>
             <p id="missing-reference" class="hint" hidden>Исходный фрагмент недоступен. Прикрепите аудиореференс заново или продолжите без него.</p>
             <div class="actions"><button class="primary" id="approve-draft" type="submit">Подтвердить и в очередь</button>
@@ -57,6 +58,7 @@
           <p class="player-title" id="player-title">Трек не выбран</p>
           <audio id="player" controls preload="none" aria-label="Воспроизведение песни"></audio>
           <p class="hint" id="player-status" role="status"></p>
+          <p class="hint" id="player-instrumental" hidden>Инструментал</p>
           <details id="player-lyrics" open hidden>
             <summary>Текст песни</summary>
             <div id="player-lyrics-content" class="song-text"></div>

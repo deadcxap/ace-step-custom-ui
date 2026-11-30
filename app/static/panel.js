@@ -135,16 +135,29 @@ function renderRefLabel() {
   el("missing-reference").hidden = !draft?.missing_reference || Boolean(referenceId);
 }
 const briefFields = ["style", "bpm", "time", "duration", "lyrics", "language"];
+function showDraftMode() {
+  const instrumental = el("brief-instrumental").checked;
+  el("lyrics-field").hidden = instrumental;
+  el("language-field").hidden = instrumental;
+  el("brief-lyrics").disabled = instrumental;
+  el("brief-language").disabled = instrumental;
+  window.songStyles?.setDraft(selectedDraft, instrumental);
+}
 function displayDraft(draft) {
   clearTimeout(saveTimer);
   selectedDraft = draft?.id || null;
   cache("studio.selected", selectedDraft);
   el("draft-panel").hidden = !draft;
   el("save-status").textContent = "";
-  if (!draft) return;
+  if (!draft) {
+    window.songStyles?.setDraft(null, false);
+    return;
+  }
   const local = readCache("studio.edit." + draft.id);
   const values = local?.brief || draft.brief;
   for (const key of briefFields) el("brief-" + key).value = values[key] ?? (key === "language" ? "ru" : "");
+  el("brief-instrumental").checked = Boolean(values.instrumental);
+  showDraftMode();
   languageChosen = !!readCache("studio.language." + draft.id) || values.language !== lyricsLanguage(values.lyrics);
   referenceId = local ? local.reference_id : draft.reference_id;
   el("draft-request").textContent = draft.request;
@@ -152,7 +165,7 @@ function displayDraft(draft) {
   if (local) markChanged();
 }
 function draftPayload() {
-  const brief = {};
+  const brief = {instrumental: el("brief-instrumental").checked};
   for (const key of briefFields) {
     const input = el("brief-" + key);
     if (input.type === "number") {
@@ -175,7 +188,9 @@ function persistDraft(nextReferenceId) {
   const id = selectedDraft;
   const attaching = nextReferenceId !== undefined;
   if (!id || !attaching && !readCache("studio.edit." + id) && el("save-status").textContent !== "Есть изменения") return draftWrite;
-  const valid = el("brief-form").checkValidity();
+  // Words can be left blank while editing. Approval validates the whole form.
+  const valid = Array.from(el("brief-form").elements).every(field =>
+    !field.willValidate || field.validity.valid || (field.id === "brief-lyrics" && field.validity.valueMissing));
   const local = draftPayload();
   const signature = JSON.stringify(local);
   const task = draftWrite.then(async () => {
@@ -209,6 +224,7 @@ function lyricsLanguage(lyrics) {
   return (sung.match(/[а-яё]/gi) || []).length > (sung.match(/[a-z]/gi) || []).length ? "ru" : "en";
 }
 el("brief-fields").addEventListener("input", event => {
+  if (event.target.id === "brief-instrumental") showDraftMode();
   if (event.target.id === "brief-language") {
     languageChosen = true;
     cache("studio.language." + selectedDraft, true);
@@ -289,7 +305,7 @@ async function changeDraft(operation) {
     let replacement = null;
     if (operation === "approve") await api(draftPath(id) + "/approve", "POST", payload);
     if (operation === "discard") await api(draftPath(id), "DELETE");
-    if (operation === "regenerate") replacement = await api(draftPath(id) + "/regenerate", "POST");
+    if (operation === "regenerate") replacement = await api(draftPath(id) + "/regenerate", "POST", {instrumental: payload.brief.instrumental});
     stateVersion++;
     cache("studio.edit." + id, null);
     cache("studio.language." + id, null);
@@ -382,7 +398,8 @@ function getHistoryDetail(id) {
 
 const parameterLabels = {
   bpm: "Темп", time_signature: "Размер", vocal_language: "Язык вокала", audio_duration: "Длина, с",
-  thinking: "Обдумывание", use_cot_caption: "Переработка описания", batch_size: "Число треков", audio_format: "Формат",
+  thinking: "Обдумывание", use_cot_caption: "Переработка описания", use_cot_language: "Определение языка",
+  batch_size: "Число треков", audio_format: "Формат",
 };
 
 async function showHistoryDetail(job, content) {
@@ -393,6 +410,7 @@ async function showHistoryDetail(job, content) {
     const fields = data.payload;
     if (!fields) { content.textContent = "Параметры ACE-Step для этой записи недоступны."; return; }
     const params = dom("dl", "ace-params");
+    if (data.instrumental) params.append(dom("dt", "", "Режим"), dom("dd", "", "Инструментал"));
     for (const [key, value] of Object.entries(fields)) {
       if (key === "prompt" || key === "lyrics") continue;
       params.append(dom("dt", "", parameterLabels[key] ? parameterLabels[key] + " (" + key + ")" : key),
@@ -553,7 +571,13 @@ function selectTrack(job, staged = null) {
   el("player-title").textContent = job.request;
   el("player").src = audioPath(job.id);
   el("player-status").textContent = "";
-  showPlayerLyrics(job.id);
+  el("player-instrumental").hidden = !job.instrumental;
+  if (job.instrumental) {
+    el("player-lyrics").hidden = true;
+    el("player-lyrics-content").replaceChildren();
+  } else {
+    showPlayerLyrics(job.id);
+  }
 }
 async function playJob(job) {
   waitingTracks = waitingTracks.filter(id => id !== job.id);
@@ -590,6 +614,7 @@ function handleReady() {
     stagedTrack = null;
     el("player-title").textContent = "Трек не выбран"; el("player-status").textContent = "";
     el("player-lyrics").hidden = true;
+    el("player-instrumental").hidden = true;
     el("player-lyrics-content").replaceChildren();
   }
   waitingTracks = waitingTracks.filter(id => ids.has(id));

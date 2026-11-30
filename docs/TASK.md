@@ -5,7 +5,7 @@ A streamer takes song requests from chat during a stream. She types or pastes
 a request, the app turns it into a song and plays it. Generation runs on a
 remote ACE-Step server; the app is only the control panel.
 
-The [v1.5.0 plan](v1.5.0/PLAN.md) covers history, song variants, the draft editor and instrumental tracks. OpenRouter will suggest vocal or instrumental mode from the request. The streamer can change it before approval.
+The [v1.5.0 plan](v1.5.0/PLAN.md) covers history, song variants, the draft editor and instrumental tracks. OpenRouter selects vocal or instrumental mode from the request. The streamer can change it before approval.
 
 ## User flow (v1)
 1. The streamer logs in as the administrator configured through the container environment.
@@ -14,13 +14,15 @@ The [v1.5.0 plan](v1.5.0/PLAN.md) covers history, song variants, the draft edito
 3. The backend sends it to an LLM on OpenRouter using the system prompt in
    `docs/song_brief_prompt.md`. The reply is a structured JSON rejection or
    song brief as specified below. For a request without a specific running
-   time, write a complete, typical-length song for the requested genre and
-   leave the duration blank. For an explicit running time, write lyrics to
-   fit and fill in the duration in seconds.
+   time, leave the duration blank. For vocal songs, write complete lyrics
+   of typical length for the requested genre or fit them to an explicit running
+   time. For a request without vocals, leave the lyrics empty and describe
+   the instrumental arrangement in the style. Express an explicit duration in seconds.
 4. The app shows the draft. She can enter or clear the duration in seconds,
-   edit the other fields, regenerate the draft, or
-   discard it. Nothing is generated without her explicit approval: the lyrics
-   will be sung on air.
+   edit the other fields, regenerate the draft, or discard it. Selecting
+   instrumental mode hides and preserves the edited words and language in the
+   draft. Switching back restores them. Regeneration uses the selected mode.
+   ACE-Step receives the approved track when the streamer confirms it.
 5. On approval the job goes into a queue and then to ACE-Step.
 6. The app shows queue position, then a progress bar with both the percentage
    and the current stage in Russian. When the file is ready, play the configured
@@ -118,7 +120,10 @@ Every field above matters:
 - `use_cot_caption: false` — otherwise the server rewrites the style tags
   and drops details such as the vocal type.
 - `batch_size: 1` — the default is 2, which doubles the time.
-- `vocal_language` — set from the lyrics language (`ru` or `en`).
+- For vocal songs, send the approved lyrics and their language (`ru` or `en`).
+- For an instrumental, send `lyrics: "[Instrumental]"`, `vocal_language: "unknown"`
+  and `use_cot_language: false`. The standalone server recognizes this lyrics
+  marker. JSON and multipart submissions use the same fields.
 - `time_signature` — taken from the `TIME` field of the LLM brief
   (2, 3, 4 or 6). If the field is missing, send "4".
 - For an automatic duration, omit `audio_duration` in both JSON and multipart
@@ -158,6 +163,10 @@ in `reference_audio`.
   One approved 60 s song used a four-second synthetic WAV selection sent as
   `reference_audio`. The MP3 was ready 38.2 s after approval. Full decoding
   confirmed stereo, 48 kHz, 320 kbps. The panel also served an HTTP 206 byte range.
+- The v1.5.0 instrumental check used one live request for 35 seconds of Detroit
+  techno without vocals. OpenRouter returned an instrumental brief with empty
+  lyrics in 4.71 s. The panel sent `[Instrumental]` to ACE-Step and served a
+  35.04 s stereo MP3 (48 kHz, 320 kbps) about 22 s after approval.
 
 ## Acceptance for v1
 - A Russian request produces an editable draft in under 15 seconds.
@@ -186,15 +195,16 @@ in `reference_audio`.
 ## LLM reply format
 Use OpenRouter structured outputs: `response_format` of type `json_schema`
 with `strict: true`, plus `provider.require_parameters: true`.
-Schema fields: `reject` (boolean), `style` (string), `bpm` (integer),
+Schema fields: `reject` and `instrumental` (booleans), `style` (string), `bpm` (integer),
 `time` (string, one of "2", "3", "4", "6"), `duration` (integer seconds for
 an explicit request, otherwise JSON `null`),
 `lyrics` (string).
 
-Adapt the "output structure" part and the example in
-`docs/song_brief_prompt.md` to this JSON shape; keep every rule as is.
-Always validate the reply (ranges, non-empty lyrics) and retry once if it
-is invalid. If the configured model does not support structured outputs,
+The system prompt and examples live in `docs/song_brief_prompt.md`. A successful
+instrumental reply has empty lyrics and an instrumental style prompt. A vocal
+reply contains words to sing. Regeneration respects the streamer's current choice.
+Validate the fields and retry one invalid reply. Handle `reject: true` and
+provider refusals separately. If the configured model does not support structured outputs,
 report that clearly at startup instead of failing on the first request.
 
 Set reasoning effort to low via OpenRouter's `reasoning` parameter and make
