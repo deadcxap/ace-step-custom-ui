@@ -1,0 +1,84 @@
+from pathlib import Path
+from urllib.parse import quote
+
+import httpx
+
+from app.briefs import Brief, ModelReply
+
+
+BASE_URL = "https://openrouter.ai/api/v1"
+PROMPT = Path(__file__).resolve().parents[2] / "docs" / "song_brief_prompt.md"
+
+
+def _parse_reply(response: httpx.Response) -> Brief | None:
+    choice = response.json()["choices"][0]
+    if choice.get("finish_reason") == "content_filter" or choice["message"].get("refusal"):
+        return None
+    reply = ModelReply.model_validate_json(choice["message"]["content"])
+    if reply.reject:
+        return None
+    return Brief.model_validate(reply.model_dump(exclude={"reject"}))
+
+
+class OpenRouter:
+    def __init__(self, http: httpx.AsyncClient, model: str, api_key: str, effort: str):
+        self.http = http
+        self.model = model
+        self.headers = {"Authorization": f"Bearer {api_key}"}
+        self.effort = effort
+        self.prompt = PROMPT.read_text(encoding="utf-8")
+
+    async def check_model(self) -> None:
+        author, _, slug = self.model.partition("/")
+        if not author or not slug:
+            raise ValueError("Укажите идентификатор модели OpenRouter в формате автор/модель.")
+        url = f"{BASE_URL}/models/{quote(author, safe='')}/{quote(slug, safe='')}/endpoints"
+        try:
+            response = await self.http.get(url, headers=self.headers, timeout=8)
+            if response.status_code == 404:
+                raise ValueError("OpenRouter не нашёл настроенную модель. Проверьте OPENROUTER_MODEL.")
+            response.raise_for_status()
+        except httpx.HTTPError:
+            raise ValueError("Не удалось проверить модель OpenRouter. Проверьте подключение и ключ API.") from None
+        try:
+            endpoints = response.json()["data"]["endpoints"]
+            supported = any("structured_outputs" in (item.get("supported_parameters") or []) for item in endpoints)
+        except (ValueError, TypeError, KeyError, AttributeError):
+            raise ValueError("OpenRouter вернул некорректное описание модели.") from None
+        if not supported:
+            raise ValueError("У модели OpenRouter нет провайдера с поддержкой структурированных ответов.")
+
+    async def generate(self, request: str) -> Brief:
+        messages = [{"role": "system", "content": self.prompt}, {"role": "user", "content": request}]
+        body = {
+            "model": self.model,
+            "messages": messages,
+            "provider": {"require_parameters": True},
+            "reasoning": {"effort": self.effort},
+            "response_format": {
+                "type": "json_schema",
+                "json_schema": {"name": "song_brief", "strict": True, "schema": ModelReply.model_json_schema()},
+            },
+        }
+        for _ in range(2):
+            try:
+                response = await self.http.post(
+                    f"{BASE_URL}/chat/completions", headers=self.headers, json=body, timeout=45
+                )
+                response.raise_for_status()
+            except httpx.HTTPStatusError as exc:
+                raise ValueError(f"Ошибка OpenRouter (HTTP {exc.response.status_code}). Проверьте ключ, модель и баланс.") from None
+            except httpx.RequestError:
+                raise ValueError("Не удалось получить ответ OpenRouter. Проверьте подключение и попробуйте ещё раз.") from None
+            try:
+                brief = _parse_reply(response)
+            except (ValueError, TypeError, KeyError, IndexError, AttributeError):
+                messages[0] = {
+                    "role": "system",
+                    "content": self.prompt + "\nReturn valid JSON with every required field and the specified value ranges.",
+                }
+                continue
+            if brief is None:
+                raise ValueError("Запрос отклонён. Попробуйте другую тему для песни.")
+            return brief
+        raise ValueError("Модель дважды вернула некорректный черновик. Попробуйте ещё раз.")

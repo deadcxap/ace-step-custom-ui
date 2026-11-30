@@ -74,7 +74,7 @@ settings page will also cover Twitch configuration and admin user management
   "thinking": true,
   "use_cot_caption": false,
   "batch_size": 1,
-  "audio_format": "mp3"
+  "audio_format": "flac"
 }
 ```
 
@@ -96,7 +96,7 @@ Poll every 2–3 seconds. In `data[0]`: `status` is 0 (running), 1 (done),
 its first list item can contain `stage` and fractional `progress`. Show the
 reported percentage alongside the translated stage. The labels observed during
 the manual check, in order, are «Подготавливаем музыкальные параметры»,
-«Создаём аудиокоды», «Генерируем музыку», «Декодируем аудио» and
+«Создаём аудиокоды», «Подготавливаем данные для генерации», «Генерируем музыку», «Декодируем аудио» and
 «Подготавливаем файл». Polls can skip short stages. When progress is absent,
 show activity and time since the last response. The outer `progress_text` can
 contain a process-wide log message. Completed items have `file`, `prompt`,
@@ -109,15 +109,14 @@ the browser from the backend.
 Reference audio: send the same fields as `multipart/form-data` with the file
 in `reference_audio`.
 
-## Open points to resolve
-- The MP3 request above is the verified baseline (128 kbps, 48 kHz). The
-  standalone REST request supports `flac`, `wav`, `wav32`, `opus`, `aac` and
-  `mp3`. The Gradio bitrate control is absent from the standalone request
-  builder. Proposed delivery format: request FLAC and encode a fixed 320 kbps
-  MP3 from it in the app container. So far only the baseline MP3 has been
-  verified on the live server.
-- Verify reference-audio upload and the selected output format together in one
-  deliberate manual generation.
+## Audio delivery and manual verification
+- Request FLAC from the standalone REST API. Encode it once to a fixed
+  320 kbps MP3 with FFmpeg in the panel container and keep the MP3 in history.
+  Direct MP3 export from the generator was measured at 128 kbps.
+- On 2026-11-30, a live Russian request produced an editable draft in 4.25 s.
+  One approved 60 s song used a four-second synthetic WAV selection sent as
+  `reference_audio`. The MP3 was ready 38.2 s after approval. Full decoding
+  confirmed stereo, 48 kHz, 320 kbps. The panel also served an HTTP 206 byte range.
 
 ## Acceptance for v1
 - A Russian request produces an editable draft in under 15 seconds.

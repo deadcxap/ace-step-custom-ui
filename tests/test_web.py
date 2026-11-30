@@ -1,0 +1,152 @@
+import io
+import shutil
+import time
+import wave
+
+import pytest
+from fastapi.testclient import TestClient
+
+from app.config import Settings
+from app.main import create_app
+from tests.fakes import FakeServices
+
+
+def panel(directory, upstream):
+    config = Settings(directory, "http://generator.test", "ace-test-token", "router-test-token",
+                      "example/songwriter", "streamer", "test-password")
+    return TestClient(create_app(config, transport=upstream.transport(), poll_interval=0.02),
+                      follow_redirects=False)
+
+
+def login(client):
+    response = client.post("/login", data={"username": "streamer", "password": "test-password"})
+    assert response.status_code == 303
+    assert "httponly" in response.headers["set-cookie"].lower()
+
+
+def draft(client, text):
+    response = client.post("/api/drafts", json={"request": text})
+    assert response.status_code == 201, response.text
+    return response.json()
+
+
+def jobs_matching(client, condition):
+    deadline = time.monotonic() + 6
+    while time.monotonic() < deadline:
+        jobs = client.get("/api/state").json()["jobs"]
+        if condition(jobs):
+            return jobs
+        time.sleep(0.01)
+    pytest.fail(f"Queue did not reach expected state: {jobs}")
+
+
+def test_model_recovery_draft_lifecycle_and_access(tmp_path):
+    upstream = FakeServices()
+    upstream.supported = False
+    with panel(tmp_path, upstream) as client:
+        assert client.get("/").headers["location"] == "/login"
+        assert client.get("/api/state").status_code == 401
+        assert client.get("/api/audio/any").status_code == 401
+        assert client.post("/login", data={"username": "streamer", "password": "wrong"}).status_code == 401
+        login(client)
+        state = client.get("/api/state").json()
+        assert "структурированных" in state["model_error"]
+        assert client.post("/api/drafts", json={"request": "Песня"}).status_code == 400
+        upstream.supported = True
+        upstream.reject = True
+        rejected = client.post("/api/drafts", json={"request": "Отклоняемая заявка"})
+        assert rejected.status_code == 400 and "отклонён" in rejected.json()["detail"]
+        assert not client.get("/api/state").json()["drafts"]
+        upstream.reject = False
+        song = draft(client, "Русская песня")
+        route = "/api/drafts/" + song["id"]
+        assert song["brief"]["language"] == "ru"
+        edited = {**song["brief"], "lyrics": "[Verse]\nДругой куплет"}
+        assert client.put(route, json={"brief": edited}).json()["brief"] == edited
+        refreshed = client.post(route + "/regenerate").json()
+        assert refreshed["id"] == song["id"] and refreshed["brief"]["lyrics"] != edited["lyrics"]
+        assert client.get("/api/state").json()["model_error"] is None
+        assert client.delete(route).is_success
+        assert not upstream.submissions and upstream.drafts == 3
+        update = {"sound": "off", "autoplay": True}
+        assert client.put("/api/settings", json=update, headers={"Origin": "https://other.example"}).status_code == 403
+        assert client.get("/api/state").json()["settings"] == {"sound": "chime", "autoplay": False}
+        assert client.put("/api/settings", json=update).is_success
+        for path in ("/", "/api/state"):
+            page = client.get(path)
+            assert page.is_success
+            for secret in ("ace-test-token", "router-test-token", "test-password", "generator.test"):
+                assert secret not in page.text
+        token = client.cookies.get("ace_session")
+        assert client.post("/logout").status_code == 303
+        client.cookies.set("ace_session", token)
+        assert client.get("/api/state").status_code == 401
+
+    with panel(tmp_path, upstream) as restarted:
+        login(restarted)
+        state = restarted.get("/api/state").json()
+        assert state["settings"] == {"sound": "off", "autoplay": True}
+        assert state["drafts"] == [] and state["jobs"] == []
+
+
+@pytest.mark.skipif(not shutil.which("ffmpeg"), reason="FFmpeg is required for the HTTP audio flow")
+def test_approval_freezes_clip_fifo_and_history(tmp_path):
+    upstream = FakeServices()
+    upstream.held_tasks = {1, 2}
+    with panel(tmp_path, upstream) as client:
+        login(client)
+        first = draft(client, "Первая песня")
+        second = draft(client, "Вторая песня")
+
+        raw = io.BytesIO()
+        with wave.open(raw, "wb") as audio:
+            audio.setparams((1, 2, 48000, 0, "NONE", ""))
+            audio.writeframes(b"\0\0" * 24000 + b"\x28\x01" * 24000)
+        saved = client.post("/api/references", files={"file": ("ref.wav", raw.getvalue(), "audio/wav")},
+                            data={"start": 0.5, "end": 1.0, "name": "Пресет"})
+        assert saved.status_code == 201
+        clip_id = saved.json()["id"]
+        reference = client.get(f"/api/references/{clip_id}/audio").content
+        with wave.open(io.BytesIO(reference), "rb") as audio:
+            assert audio.getnframes() == 24000 and any(audio.readframes(5))
+
+        url = f"/api/drafts/{first['id']}/approve"
+        edit = {"brief": {**first["brief"], "bpm": 160, "time": "6"}, "reference_id": clip_id}
+        assert not upstream.submissions
+        assert client.post(url, json=edit).is_success
+        assert client.post(url, json=edit).is_success
+        assert client.post(f"/api/drafts/{second['id']}/approve", json={"brief": second["brief"]}).is_success
+        jobs = jobs_matching(client, lambda jobs: len(jobs) == 2 and jobs[0]["progress"] is not None)
+        assert jobs[0]["status"] == "running" and jobs[1]["status"] == "queued" and jobs[1]["position"] == 1
+        assert jobs[0]["stage"] in {"Подготавливаем музыкальные параметры", "Создаём аудиокоды",
+                                     "Генерируем музыку", "Декодируем аудио", "Подготавливаем файл"}
+        assert len(upstream.submissions) == 1
+        submitted = upstream.submissions[0]
+        assert submitted["reference_audio"] == reference
+        assert submitted["bpm"] == "160" and submitted["time_signature"] == "6"
+        assert client.delete(f"/api/history/{first['id']}").status_code == 400
+        upstream.held_tasks.remove(1)
+        jobs_matching(client, lambda jobs: jobs[0]["status"] == "ready" and jobs[1]["status"] == "running")
+        media = f"/api/audio/{first['id']}"
+        full = client.get(media + "?download=true")
+        assert full.status_code == 200 and full.headers["content-type"].startswith("audio/mpeg")
+        assert "attachment" in full.headers["content-disposition"]
+        part = client.get(media, headers={"Range": "bytes=0-63"})
+        assert part.status_code == 206 and part.content == full.content[:64]
+        assert client.delete("/api/history").is_success
+        assert client.get(media).status_code == 404 and not list(tmp_path.rglob("*.mp3"))
+        jobs = client.get("/api/state").json()["jobs"]
+        assert len(jobs) == 1 and jobs[0]["id"] == second["id"]
+        upstream.held_tasks.remove(2)
+        jobs_matching(client, lambda jobs: len(jobs) == 1 and jobs[0]["status"] == "ready")
+        assert len(upstream.submissions) == 2
+        assert client.get("/api/state").json()["drafts"] == []
+
+    with panel(tmp_path, upstream) as restarted:
+        media = f"/api/audio/{second['id']}"
+        assert restarted.get(media, headers={"Range": "bytes=0-63"}).status_code == 401
+        login(restarted)
+        assert restarted.get(media).is_success
+        assert restarted.delete(f"/api/history/{second['id']}").is_success
+        assert restarted.get(media).status_code == 404
+        assert not list(tmp_path.rglob("*.mp3"))

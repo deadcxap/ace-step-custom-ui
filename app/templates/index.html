@@ -1,0 +1,84 @@
+<!doctype html>
+<html lang="ru"><head>
+  <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#191c1b"><title>Пульт эфира · ACE-Step Studio</title>
+  <link rel="stylesheet" href="/static/panel.css"><script defer src="/static/panel.js"></script>
+</head><body>
+  <header class="masthead"><div class="shell mast-inner">
+    <div class="brand"><span class="brand-mark" aria-hidden="true"><i></i><i></i><i></i><i></i></span>ACE-Step <b>Studio</b></div>
+    <nav aria-label="Сеанс"><button class="nav-btn" id="open-settings" type="button">Настройки</button>
+      <form method="post" action="/logout"><button class="nav-btn" type="submit">Выйти</button></form></nav>
+  </div></header>
+  <main class="shell">
+    <div class="page-title"><h1>Пульт эфира</h1><span class="connection" id="connection" role="status">Подключение…</span></div>
+    <p class="notice error" id="model-error" role="alert" hidden></p>
+    <p class="notice error" id="error" role="alert" hidden></p>
+    <div class="workspace">
+      <div class="column">
+        <section class="panel compose-panel"><h2>Новая заявка</h2>
+          <form id="request-form" class="stack">
+            <label for="request">О чём будет песня?</label>
+            <textarea id="request" rows="3" maxlength="4000" placeholder="Тяжёлый металл про кота, который проспал работу…" required></textarea>
+            <div class="actions"><button class="primary" id="create-draft" type="submit">Создать черновик</button><span class="hint" id="request-status" role="status"></span></div>
+          </form>
+        </section>
+        <section class="panel" id="draft-panel" hidden>
+          <div class="section-head"><h2>Черновик</h2><span id="save-status" class="hint" role="status"></span></div>
+          <label id="draft-picker-label" hidden>Выбрать черновик<select id="draft-picker"></select></label>
+          <p class="request-quote" id="draft-request"></p>
+          <form id="brief-form"><fieldset id="brief-fields" class="stack">
+            <label>Стиль и звучание<textarea id="brief-style" maxlength="4000" lang="en" rows="2" required></textarea></label>
+            <div class="brief-params">
+              <label>Темп, BPM<input id="brief-bpm" type="number" min="60" max="180" required></label>
+              <label>Размер<select id="brief-time"><option>2</option><option>3</option><option>4</option><option>6</option></select></label>
+              <label>Длина, с<input id="brief-duration" type="number" min="60" max="90" required></label>
+              <label>Язык вокала<select id="brief-language"><option value="ru">Русский</option><option value="en">Английский</option></select></label>
+            </div>
+            <label>Текст песни<textarea id="brief-lyrics" rows="9" maxlength="20000" required></textarea></label>
+            <div class="reference-row"><button type="button" id="open-reference">Аудиореференс</button><span class="hint" id="ref-label"></span><button type="button" id="remove-reference" class="text-btn" hidden>Убрать</button></div>
+            <div class="actions"><button class="primary" id="approve-draft" type="submit">Подтвердить и в очередь</button>
+              <button type="button" id="regen-draft">Пересоздать</button><button type="button" id="discard-draft" class="text-btn">Отбросить</button></div>
+          </fieldset></form>
+        </section>
+      </div>
+      <div class="column">
+        <section class="panel"><div class="section-head"><h2>Очередь</h2><span class="count" id="queue-count">0</span></div><div id="jobs"><p class="empty">Загрузка очереди…</p></div></section>
+        <section class="panel player-panel"><div class="section-head"><h2>Плеер</h2><span class="audio-mark" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></span></div>
+          <p class="player-title" id="player-title">Трек не выбран</p>
+          <audio id="player" controls preload="none" aria-label="Воспроизведение песни"></audio>
+          <p class="hint" id="player-status" role="status"></p>
+        </section>
+      </div>
+    </div>
+    <section class="panel history-panel"><div class="section-head"><div class="heading-group"><h2>История</h2><span id="history-count" class="count">0</span></div><button id="clear-history" class="text-btn danger" hidden>Очистить историю</button></div>
+      <div id="history"><p class="empty">Загрузка истории…</p></div>
+    </section>
+  </main>
+  <dialog id="settings-dialog"><div class="dialog-body">
+    <div class="section-head"><h2>Настройки звука</h2><button type="button" class="close-btn" data-close="settings-dialog" aria-label="Закрыть">×</button></div>
+    <form id="settings-form" class="stack">
+      <label>Сигнал готовности<select id="setting-sound"><option value="chime">Перезвон</option><option value="bell">Колокольчик</option><option value="off">Без звука</option></select></label>
+      <div><button type="button" id="test-sound">Проверить звук</button></div>
+      <label class="check-label"><input type="checkbox" id="setting-autoplay">Автоматически проигрывать готовые песни</label>
+      <p id="settings-error" class="notice error" role="alert" hidden></p>
+      <div class="actions"><button class="primary" type="submit">Сохранить</button></div>
+    </form>
+  </div></dialog>
+  <dialog id="reference-dialog"><div class="dialog-body">
+    <div class="section-head"><h2>Аудиореференс</h2><button type="button" class="close-btn" data-close="reference-dialog" aria-label="Закрыть">×</button></div>
+    <form id="reference-form" class="stack">
+      <div class="ref-sources"><label>Загрузить аудио<input type="file" id="ref-file" accept="audio/*,.flac,.ogg,.wav,.mp3,.m4a,.opus"></label>
+      <label>Сохранённый пресет<select id="ref-presets"><option value="">Выберите пресет</option></select></label></div>
+      <p class="hint" id="ref-status" role="status">Выберите запись, затем выделите нужный фрагмент.</p>
+      <fieldset id="trim-fields" class="stack" disabled>
+        <canvas id="waveform" width="700" height="110" aria-label="Волновая форма. Границы фрагмента можно изменить в полях ниже."></canvas>
+        <div class="trim-row"><label>Начало, с<input type="number" id="clip-start" min="0" step="any" required></label>
+          <label>Конец, с<input type="number" id="clip-end" min="0" step="any" required></label>
+          <button type="button" id="preview-ref">Прослушать</button></div>
+        <label>Имя пресета <span class="hint">по желанию</span><input type="text" id="preset-name" maxlength="80" placeholder="Для повторного использования"></label>
+        <button type="submit" class="primary">Применить фрагмент</button>
+      </fieldset>
+      <p id="ref-error" class="notice error" role="alert" hidden></p>
+    </form>
+  </div></dialog>
+</body></html>

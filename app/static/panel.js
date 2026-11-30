@@ -1,0 +1,661 @@
+"use strict";
+
+const el = (id) => document.getElementById(id);
+const dom = (tag, className, text) => {
+  const node = document.createElement(tag);
+  if (className) node.className = className;
+  if (text != null) node.textContent = text;
+  return node;
+};
+function message(id, text = "") {
+  const node = el(id);
+  node.textContent = text;
+  node.hidden = !text;
+}
+function report(error, target = "error") {
+  message(target, error instanceof Error ? error.message : "Не удалось выполнить действие.");
+}
+async function api(path, method = "GET", data) {
+  const options = {method, credentials: "same-origin", cache: "no-store"};
+  if (data instanceof FormData) options.body = data;
+  else if (data !== undefined) {
+    options.headers = {"Content-Type": "application/json"};
+    options.body = JSON.stringify(data);
+  }
+  let response;
+  try { response = await fetch(path, options); }
+  catch { throw new Error("Не удалось связаться с панелью. Проверьте соединение."); }
+  if (response.status === 401) {
+    window.location.replace("/login");
+    throw new Error("Сеанс завершён. Войдите снова.");
+  }
+  const result = await response.json().catch(() => null);
+  if (!response.ok) {
+    throw new Error(typeof result?.detail === "string" ? result.detail : "Не удалось выполнить действие. Проверьте поля и попробуйте ещё раз.");
+  }
+  return result;
+}
+function action(text, className, fn) {
+  const button = dom("button", className, text);
+  button.type = "button";
+  button.addEventListener("click", async () => {
+    button.disabled = true;
+    try { message("error"); await fn(); }
+    catch (error) { report(error); }
+    finally { button.disabled = false; }
+  });
+  return button;
+}
+function readCache(key) {
+  try { return JSON.parse(sessionStorage.getItem(key)); } catch { return null; }
+}
+function cache(key, value) {
+  try {
+    if (value === null) sessionStorage.removeItem(key);
+    else sessionStorage.setItem(key, JSON.stringify(value));
+  } catch { /* The server still persists valid edits if browser storage is disabled. */ }
+}
+
+let state = {jobs: [], drafts: [], presets: [], settings: {autoplay: false, sound: "chime"}};
+let selectedDraft = null;
+let referenceId = null;
+let languageChosen = false;
+let saveTimer = null;
+let draftWrite = Promise.resolve();
+let draftBusy = false;
+let creating = false;
+let refreshing = 0;
+let stateVersion = 0;
+let knownReady = null;
+let playerId = null;
+let stagedForManual = false;
+let autoQueue = [];
+let audioContext;
+
+const encoded = (id) => encodeURIComponent(id);
+const draftPath = (id) => "/api/drafts/" + encoded(id);
+const audioPath = (id) => "/api/audio/" + encoded(id);
+const refPath = (id) => "/api/references/" + encoded(id) + "/audio";
+const active = (job) => ["queued", "running"].includes(job.status) || (job.status === "timed_out" && !job.deletable);
+function fillSelect(select, options, value) {
+  if (select.options.length !== options.length || options.some(([id, name], i) =>
+    select.options[i].value !== id || select.options[i].text !== name)) {
+    select.replaceChildren(...options.map(([id, name]) => new Option(name, id)));
+  }
+  select.value = value || "";
+}
+function renderDraftList() {
+  const drafts = state.drafts;
+  if (!drafts.some(item => item.id === selectedDraft) && !draftBusy) {
+    const saved = readCache("studio.selected");
+    displayDraft(drafts.find(item => item.id === saved) || drafts[0]);
+  }
+  el("draft-picker-label").hidden = drafts.length < 2;
+  fillSelect(el("draft-picker"), drafts.map(draft => [draft.id, draft.request]), selectedDraft);
+  renderRefLabel();
+}
+function renderRefLabel() {
+  const preset = state.presets.find(item => item.id === referenceId);
+  el("ref-label").textContent = referenceId ? (preset?.name || "Фрагмент прикреплён") : "Без референса";
+  el("remove-reference").hidden = !referenceId;
+}
+const briefFields = ["style", "bpm", "time", "duration", "lyrics", "language"];
+function displayDraft(draft) {
+  clearTimeout(saveTimer);
+  selectedDraft = draft?.id || null;
+  cache("studio.selected", selectedDraft);
+  el("draft-panel").hidden = !draft;
+  el("save-status").textContent = "";
+  if (!draft) return;
+  const local = readCache("studio.edit." + draft.id);
+  const values = local?.brief || draft.brief;
+  for (const key of briefFields) el("brief-" + key).value = values[key] ?? (key === "language" ? "ru" : "");
+  languageChosen = !!readCache("studio.language." + draft.id) || values.language !== lyricsLanguage(values.lyrics);
+  referenceId = local ? local.reference_id : draft.reference_id;
+  el("draft-request").textContent = draft.request;
+  renderRefLabel();
+  if (local) markChanged();
+}
+function draftPayload() {
+  const brief = {};
+  for (const key of briefFields) {
+    const input = el("brief-" + key);
+    brief[key] = input.type === "number" ? input.valueAsNumber : input.value;
+  }
+  return {brief, reference_id: referenceId || null};
+}
+function markChanged() {
+  if (!selectedDraft) return;
+  cache("studio.edit." + selectedDraft, draftPayload());
+  el("save-status").textContent = "Есть изменения";
+  clearTimeout(saveTimer);
+  saveTimer = setTimeout(() => { persistDraft().catch(error => report(error)); }, 550);
+}
+function persistDraft() {
+  clearTimeout(saveTimer);
+  const id = selectedDraft;
+  if (!id || !readCache("studio.edit." + id) && el("save-status").textContent !== "Есть изменения") return draftWrite;
+  if (!el("brief-form").checkValidity()) return draftWrite;
+  const payload = draftPayload();
+  const signature = JSON.stringify(payload);
+  const task = draftWrite.then(async () => {
+    await api(draftPath(id), "PUT", payload);
+    const original = state.drafts.find(item => item.id === id);
+    if (original) Object.assign(original, payload);
+    const latest = readCache("studio.edit." + id);
+    if (latest && JSON.stringify(latest) === signature) cache("studio.edit." + id, null);
+    if (selectedDraft === id && JSON.stringify(draftPayload()) === signature) el("save-status").textContent = "Сохранено";
+  });
+  draftWrite = task.catch(() => {});
+  return task;
+}
+function lyricsLanguage(lyrics) {
+  const sung = (lyrics || "").replace(/\[[^\]\n]*\]/g, "");
+  return (sung.match(/[а-яё]/gi) || []).length > (sung.match(/[a-z]/gi) || []).length ? "ru" : "en";
+}
+el("brief-fields").addEventListener("input", event => {
+  if (event.target.id === "brief-language") {
+    languageChosen = true;
+    cache("studio.language." + selectedDraft, true);
+  }
+  if (event.target.id === "brief-lyrics" && !languageChosen && event.target.value.trim()) {
+    el("brief-language").value = lyricsLanguage(event.target.value);
+  }
+  markChanged();
+});
+el("draft-picker").addEventListener("change", async () => {
+  const id = el("draft-picker").value;
+  try { await persistDraft(); displayDraft(state.drafts.find(item => item.id === id)); }
+  catch (error) { report(error); el("draft-picker").value = selectedDraft; }
+});
+function setDraftBusy(busy) {
+  draftBusy = busy;
+  el("brief-fields").disabled = busy;
+  el("draft-picker").disabled = busy;
+  el("regen-draft").disabled = busy;
+  el("create-draft").disabled = busy || creating;
+}
+el("request").value = readCache("studio.request") || "";
+el("request").addEventListener("input", () => cache("studio.request", el("request").value));
+el("request-form").addEventListener("submit", async event => {
+  event.preventDefault();
+  const request = el("request").value.trim();
+  if (!request || creating || draftBusy) return;
+  creating = true;
+  el("create-draft").disabled = true;
+  el("request-status").textContent = "Готовим черновик…";
+  message("error");
+  try {
+    const draft = await api("/api/drafts", "POST", {request});
+    await persistDraft();
+    stateVersion++;
+    state.drafts = [draft, ...state.drafts.filter(item => item.id !== draft.id)];
+    displayDraft(draft);
+    renderDraftList();
+    if (el("request").value.trim() === request) {
+      el("request").value = ""; cache("studio.request", null);
+    }
+    el("brief-style").focus();
+    await refresh();
+  } catch (error) { report(error); }
+  finally { creating = false; el("create-draft").disabled = draftBusy; el("request-status").textContent = ""; }
+});
+async function changeDraft(operation) {
+  if (!selectedDraft || draftBusy) return;
+  if (operation === "approve" && !el("brief-form").reportValidity()) return;
+  if (operation === "regenerate" && !window.confirm("Заменить текущий текст и настройки новым черновиком?")) return;
+  if (operation === "discard" && !window.confirm("Отбросить этот черновик?")) return;
+  const id = selectedDraft;
+  const payload = draftPayload();
+  clearTimeout(saveTimer);
+  setDraftBusy(true);
+  el("save-status").textContent = operation === "regenerate" ? "Готовим новый вариант…" : "Сохраняем…";
+  message("error");
+  try {
+    await draftWrite;
+    let replacement = null;
+    if (operation === "approve") await api(draftPath(id) + "/approve", "POST", payload);
+    if (operation === "discard") await api(draftPath(id), "DELETE");
+    if (operation === "regenerate") replacement = await api(draftPath(id) + "/regenerate", "POST");
+    stateVersion++;
+    cache("studio.edit." + id, null);
+    cache("studio.language." + id, null);
+    state.drafts = state.drafts.filter(item => item.id !== id);
+    if (replacement) state.drafts.unshift(replacement);
+    displayDraft(replacement || state.drafts[0]);
+    renderDraftList();
+    await refresh();
+  } catch (error) { report(error); el("save-status").textContent = ""; }
+  finally { setDraftBusy(false); }
+}
+el("brief-form").addEventListener("submit", e => { e.preventDefault(); changeDraft("approve"); });
+el("regen-draft").addEventListener("click", () => changeDraft("regenerate"));
+el("discard-draft").addEventListener("click", () => changeDraft("discard"));
+el("remove-reference").addEventListener("click", () => { referenceId = null; renderRefLabel(); markChanged(); });
+
+function renderJobs() {
+  const inQueue = state.jobs.filter(active);
+  const history = state.jobs.filter(job => !active(job)).reverse();
+  el("queue-count").textContent = inQueue.length;
+  el("history-count").textContent = history.length;
+  el("clear-history").hidden = !history.some(job => job.deletable);
+  const queueItems = inQueue.map(job => {
+    const row = dom("div", "job");
+    row.dataset.id = job.id;
+    row.append(dom("div", "item-title", job.request));
+    if (job.status === "queued") {
+      row.append(dom("p", "meta", "В очереди · позиция " + (job.position ?? "…")));
+      row.append(action("Снять из очереди", "text-btn", async () => {
+        await api("/api/queue/" + encoded(job.id), "DELETE"); await refresh();
+      }));
+    } else {
+      const pct = typeof job.progress === "number" ? Math.round(job.progress) : null;
+      const stage = job.stage || "Ожидаем ответ генератора";
+      const label = (pct === null ? "" : pct + "% · ") + stage;
+      const track = dom("div", "progress-track");
+      const progress = dom("progress");
+      progress.max = 100;
+      if (pct !== null) progress.value = pct;
+      progress.setAttribute("aria-label", stage);
+      const caption = dom("span", "progress-caption", label);
+      caption.setAttribute("aria-hidden", "true");
+      track.append(progress, caption);
+      row.append(track);
+      if (job.last_update) {
+        const ago = Math.max(0, Math.floor(Date.now() / 1000 - job.last_update));
+        row.append(dom("p", "meta", "Последний ответ " + (ago < 2 ? "только что" : ago + " с назад")));
+      }
+      if (job.error && job.error !== stage) row.append(dom("p", "danger", job.error));
+    }
+    return row;
+  });
+  updateRows("jobs", queueItems, "Подтверждённые заявки появятся здесь.");
+  const historyItems = history.map(job => {
+    const row = dom("div", "history-row");
+    row.dataset.id = job.id;
+    const info = dom("div");
+    const timestamp = job.ready_at || job.created_at;
+    const date = timestamp ? new Date(timestamp * 1000).toLocaleString("ru", {day:"2-digit",month:"2-digit",year:"numeric",hour:"2-digit",minute:"2-digit"}) : "";
+    info.append(dom("div", "item-title", job.request), dom("p", "meta", [date, job.status === "ready" ? "Готово" : "Ошибка"].filter(Boolean).join(" · ")));
+    if (job.error) info.append(dom("p", "danger", job.error));
+    const actions = dom("div", "actions");
+    if (job.status === "ready") {
+      actions.append(action("Слушать", "", () => playJob(job)));
+      const download = dom("a", "button-link", "Скачать");
+      download.href = audioPath(job.id) + "?download=true";
+      actions.append(download);
+    }
+    if (job.deletable) actions.append(action("Удалить", "text-btn danger", async () => {
+      if (window.confirm("Удалить эту запись и связанный с ней трек?")) {
+        await api("/api/history/" + encoded(job.id), "DELETE"); await refresh();
+      }
+    }));
+    row.append(info, actions);
+    return row;
+  });
+  updateRows("history", historyItems, "Здесь сохраняются готовые треки и результаты заявок.");
+}
+function updateRows(id, rows, emptyText) {
+  const node = el(id);
+  if (!rows.length) rows.push(dom("p", "empty", emptyText));
+  const fragment = document.createDocumentFragment();
+  fragment.append(...rows);
+  // Keep focused action buttons in place when a poll returns the same content.
+  const old = Array.from(node.children);
+  const children = Array.from(fragment.children);
+  if (old.length !== children.length || children.some((child, index) => !child.isEqualNode(old[index]))) node.replaceChildren(fragment);
+}
+el("clear-history").addEventListener("click", async () => {
+  if (!window.confirm("Удалить всю историю и сохранённые треки? Вернуть их будет невозможно.")) return;
+  try { await api("/api/history", "DELETE"); await refresh(); } catch (error) { report(error); }
+});
+
+function audioEngine() {
+  const AudioClass = window.AudioContext || window.webkitAudioContext;
+  if (!AudioClass) throw new Error("Браузер не поддерживает обработку звука.");
+  if (!audioContext) audioContext = new AudioClass();
+  return audioContext;
+}
+function unlockAudio() {
+  try {
+    const context = audioEngine();
+    if (context.state === "suspended") context.resume().catch(() => {});
+  } catch { /* Native audio playback remains available. */ }
+}
+document.addEventListener("pointerdown", unlockAudio, {once: true});
+document.addEventListener("keydown", unlockAudio, {once: true});
+async function playSignal(name, test = false) {
+  if (name === "off") return;
+  const ctx = audioEngine();
+  if (test && ctx.state !== "running") await ctx.resume();
+  if (ctx.state !== "running") return;
+  const notes = name === "bell" ? [880] : [587.33, 783.99];
+  notes.forEach((hz, i) => {
+    const note = ctx.createOscillator(), gain = ctx.createGain();
+    const start = ctx.currentTime + .015 + i * .12;
+    note.type = "sine"; note.frequency.value = hz;
+    gain.gain.setValueAtTime(.001, start);
+    gain.gain.exponentialRampToValueAtTime(.15, start + .02);
+    gain.gain.exponentialRampToValueAtTime(.001, start + .36);
+    note.connect(gain); gain.connect(ctx.destination);
+    note.start(start); note.stop(start + .38);
+    note.onended = () => { note.disconnect(); gain.disconnect(); };
+  });
+}
+let startingPlayback = false;
+function selectTrack(job) {
+  playerId = job.id;
+  el("player-title").textContent = job.request;
+  el("player").src = audioPath(job.id);
+  el("player-status").textContent = "";
+}
+async function playJob(job) {
+  autoQueue = autoQueue.filter(id => id !== job.id);
+  selectTrack(job);
+  stagedForManual = false;
+  startingPlayback = true;
+  try { await el("player").play(); }
+  catch (error) {
+    if (playerId !== job.id || error.name === "AbortError") return;
+    el("player-status").textContent = error.name === "NotAllowedError" ? "Нажмите ▶ на плеере, чтобы начать воспроизведение." : "Не удалось воспроизвести трек. Попробуйте скачать файл.";
+  } finally { startingPlayback = false; }
+}
+function nextSong() {
+  const id = autoQueue.shift();
+  const job = state.jobs.find(item => item.id === id && item.status === "ready");
+  if (job) playJob(job);
+}
+function handleReady() {
+  const ready = state.jobs.filter(job => job.status === "ready").sort((a,b) => a.ready_at - b.ready_at);
+  const ids = new Set(ready.map(item => item.id));
+  const fresh = knownReady === null ? [] : ready.filter(job => !knownReady.has(job.id));
+  knownReady = ids;
+  const player = el("player");
+  if (playerId && !ids.has(playerId)) {
+    player.pause(); player.removeAttribute("src"); player.load(); playerId = null;
+    el("player-title").textContent = "Трек не выбран"; el("player-status").textContent = "";
+  }
+  autoQueue = autoQueue.filter(id => ids.has(id));
+  for (const job of fresh) {
+    playSignal(state.settings.sound).catch(() => {});
+    if (state.settings.autoplay) autoQueue.push(job.id);
+  }
+  if (!state.settings.autoplay) {
+    autoQueue = [];
+    const latest = fresh.at(-1) || (!playerId && ready.at(-1));
+    if (latest && (!playerId || player.ended || stagedForManual)) {
+      selectTrack(latest);
+      stagedForManual = true;
+    }
+  }
+  if (autoQueue.length && !startingPlayback && (!playerId || player.ended || stagedForManual)) nextSong();
+}
+el("player").addEventListener("ended", nextSong);
+el("player").addEventListener("play", () => { stagedForManual = false; el("player").closest("section").classList.add("playing"); el("player-status").textContent = ""; });
+el("player").addEventListener("pause", () => el("player").closest("section").classList.remove("playing"));
+el("player").addEventListener("ended", () => el("player").closest("section").classList.remove("playing"));
+function configureSettings() {
+  el("setting-sound").value = state.settings.sound;
+  el("setting-autoplay").checked = state.settings.autoplay;
+}
+el("open-settings").addEventListener("click", () => {
+  configureSettings(); message("settings-error"); el("settings-dialog").showModal();
+});
+el("test-sound").addEventListener("click", () => playSignal(el("setting-sound").value, true).catch(error => report(error,"settings-error")));
+el("settings-form").addEventListener("submit", async event => {
+  event.preventDefault();
+  const settings = {sound: el("setting-sound").value, autoplay: el("setting-autoplay").checked};
+  try {
+    await api("/api/settings", "PUT", settings); state.settings = settings;
+    el("settings-dialog").close(); await refresh();
+  } catch (error) { report(error, "settings-error"); }
+});
+for (const button of document.querySelectorAll("[data-close]")) {
+  button.addEventListener("click", () => el(button.dataset.close).close());
+}
+
+async function refresh() {
+  const sequence = ++refreshing, version = stateVersion;
+  try {
+    const latest = await api("/api/state");
+    if (sequence !== refreshing || version !== stateVersion) return;
+    state = latest;
+    const connection = el("connection");
+    connection.textContent = "Панель на связи"; connection.className = "connection online";
+    message("model-error", state.model_error || "");
+    el("create-draft").disabled = creating || draftBusy;
+    el("regen-draft").disabled = draftBusy;
+    renderDraftList(); renderJobs(); handleReady();
+  } catch (error) {
+    if (sequence !== refreshing) return;
+    el("connection").textContent = "Нет связи с панелью"; el("connection").className = "connection offline";
+    if (!knownReady) report(error);
+  }
+}
+async function poll() {
+  await refresh();
+  window.setTimeout(poll, 2500);
+}
+
+const maxClipLength = 180;
+let referenceSource = null;
+let referenceBuffer = null;
+let waveformPeaks = [];
+let sourceRevision = 0;
+let startSeconds = 0;
+let endSeconds = 0;
+let pointerSelection = null;
+let previewSource = null;
+let savingReference = false;
+let referenceLoading = null;
+
+function stopPreview() {
+  if (previewSource) {
+    previewSource.onended = null;
+    try { previewSource.stop(); } catch { /* Playback has already ended. */ }
+    previewSource.disconnect();
+    previewSource = null;
+  }
+  el("preview-ref").textContent = "Прослушать";
+}
+function showBounds() {
+  el("clip-start").value = Number(startSeconds.toFixed(3));
+  el("clip-end").value = Number(endSeconds.toFixed(3));
+  drawWave();
+}
+function drawWave() {
+  const canvas = el("waveform");
+  if (!canvas.clientWidth) return;
+  const scale = window.devicePixelRatio || 1;
+  const w = canvas.clientWidth, h = canvas.clientHeight;
+  canvas.width = Math.max(1, Math.round(w * scale)); canvas.height = Math.max(1, Math.round(h * scale));
+  const ctx = canvas.getContext("2d");
+  ctx.scale(scale, scale); ctx.fillStyle = "#191d1b"; ctx.fillRect(0, 0, w, h);
+  if (!referenceBuffer) return;
+  const from = startSeconds / referenceBuffer.duration * w;
+  const to = endSeconds / referenceBuffer.duration * w;
+  ctx.fillStyle = "#453d2f"; ctx.fillRect(from, 0, to - from, h);
+  for (let x = 0; x < w; x += 2) {
+    const peak = waveformPeaks[Math.min(waveformPeaks.length - 1, Math.floor(x / w * waveformPeaks.length))] || 0;
+    const length = Math.max(1, peak * (h - 12));
+    ctx.fillStyle = x >= from && x <= to ? "#ffbd68" : "#778176";
+    ctx.fillRect(x, (h - length) / 2, 1.5, length);
+  }
+  ctx.fillStyle = "#ffe0b2";
+  for (const x of [from, to]) {
+    const bounded = Math.min(w - 2, Math.max(0, x - 1));
+    ctx.fillRect(bounded, 0, 2, h); ctx.fillRect(Math.min(w - 6, Math.max(0, x - 3)), 0, 6, 10);
+  }
+}
+function prepareWave(buffer) {
+  const channel = buffer.getChannelData(0);
+  const bins = Math.min(1200, channel.length);
+  const peaks = new Float32Array(bins);
+  for (let i = 0; i < channel.length; i++) {
+    const bin = Math.floor(i / channel.length * bins);
+    peaks[bin] = Math.max(peaks[bin], Math.abs(channel[i]));
+  }
+  return peaks;
+}
+function resetReference() {
+  sourceRevision++;
+  referenceLoading?.abort();
+  referenceLoading = null;
+  referenceSource = null; referenceBuffer = null; waveformPeaks = [];
+  stopPreview(); startSeconds = 0; endSeconds = 0;
+  el("trim-fields").disabled = true;
+  el("clip-start").value = ""; el("clip-end").value = "";
+  el("ref-status").textContent = "Выберите запись, затем выделите нужный фрагмент.";
+  message("ref-error"); drawWave();
+}
+async function loadReference(source) {
+  resetReference();
+  if (!source) return;
+  const revision = sourceRevision;
+  try {
+    el("ref-status").textContent = "Загружаем волновую форму…";
+    let bytes;
+    if (source.file) {
+      if (source.file.size > 64 * 1024 * 1024) throw new Error("Размер файла должен быть не больше 64 МБ.");
+      bytes = await source.file.arrayBuffer();
+    } else {
+      referenceLoading = new AbortController();
+      const response = await fetch(refPath(source.id), {signal: referenceLoading.signal});
+      if (!response.ok) throw new Error("Не удалось загрузить аудиореференс.");
+      bytes = await response.arrayBuffer();
+    }
+    if (revision !== sourceRevision) return;
+    const buffer = await audioEngine().decodeAudioData(bytes);
+    if (revision !== sourceRevision) return;
+    if (!(buffer.duration > 0)) throw new Error("Файл не содержит аудиозапись.");
+    referenceSource = source; referenceBuffer = buffer;
+    waveformPeaks = prepareWave(buffer);
+    endSeconds = Math.min(buffer.duration, maxClipLength);
+    const displayedLimit = Math.ceil(buffer.duration * 1000) / 1000;
+    for (const id of ["clip-start","clip-end"]) el(id).max = displayedLimit;
+    el("trim-fields").disabled = false;
+    el("ref-status").textContent = (source.file?.name || source.name || "Фрагмент") + " · " + buffer.duration.toFixed(1) + " с. Выберите до 180 с.";
+    showBounds();
+  } catch (error) {
+    if (revision !== sourceRevision) return;
+    el("ref-status").textContent = "";
+    message("ref-error", error.name === "EncodingError" ? "Браузер не смог прочитать запись. Выберите WAV, MP3 или другой поддерживаемый аудиофайл." : error.message || "Не удалось открыть запись.");
+  }
+}
+el("open-reference").addEventListener("click", () => {
+  const named = state.presets.map(preset => [preset.id, preset.name]);
+  if (referenceId && !named.some(([id]) => id === referenceId)) named.push([referenceId, "Фрагмент черновика"]);
+  fillSelect(el("ref-presets"), [["", "Выберите пресет"], ...named], referenceId);
+  el("ref-file").value = ""; el("preset-name").value = "";
+  el("reference-dialog").showModal();
+  loadReference(referenceId ? {id: referenceId, name: el("ref-presets").selectedOptions[0]?.text} : null);
+});
+el("reference-dialog").addEventListener("close", resetReference);
+el("ref-file").addEventListener("change", () => {
+  el("ref-presets").value = ""; el("preset-name").value = "";
+  const file = el("ref-file").files[0]; loadReference(file ? {file} : null);
+});
+el("ref-presets").addEventListener("change", () => {
+  el("ref-file").value = ""; el("preset-name").value = "";
+  const select = el("ref-presets");
+  loadReference(select.value ? {id: select.value, name: select.selectedOptions[0].text} : null);
+});
+function readBounds() {
+  if (!referenceBuffer) return false;
+  const start = el("clip-start").valueAsNumber;
+  const end = el("clip-end").valueAsNumber;
+  const duration = referenceBuffer.duration;
+  if (!Number.isFinite(start) || !Number.isFinite(end) || start < 0 || end <= start || end - duration > .001 || end - start > maxClipLength + .001) {
+    message("ref-error", "Проверьте начало и конец фрагмента. Длина должна быть больше нуля и до 180 секунд.");
+    return false;
+  }
+  startSeconds = start; endSeconds = Math.min(duration, start + maxClipLength, end);
+  message("ref-error"); drawWave();
+  return true;
+}
+for (const id of ["clip-start", "clip-end"]) el(id).addEventListener("input", () => { stopPreview(); readBounds(); });
+function pointerTime(event) {
+  const rect = el("waveform").getBoundingClientRect();
+  return Math.min(1, Math.max(0, (event.clientX - rect.left) / rect.width)) * referenceBuffer.duration;
+}
+function dragSelection(event) {
+  if (!pointerSelection || !referenceBuffer) return;
+  const time = pointerTime(event), duration = referenceBuffer.duration;
+  const delta = Math.min(.02, duration / 2);
+  if (pointerSelection.handle === "start") startSeconds = Math.min(endSeconds - delta, Math.max(endSeconds - maxClipLength, time));
+  else if (pointerSelection.handle === "end") endSeconds = Math.max(startSeconds + delta, Math.min(startSeconds + maxClipLength, time));
+  else {
+    const length = pointerSelection.end - pointerSelection.start;
+    startSeconds = Math.max(0, Math.min(duration - length, pointerSelection.start + time - pointerSelection.anchor));
+    endSeconds = startSeconds + length;
+  }
+  message("ref-error"); showBounds();
+}
+el("waveform").addEventListener("pointerdown", event => {
+  if (!referenceBuffer || savingReference) return;
+  stopPreview(); const time = pointerTime(event);
+  const threshold = referenceBuffer.duration * 12 / el("waveform").clientWidth;
+  let handle;
+  if (time > startSeconds + threshold && time < endSeconds - threshold) handle = "move";
+  else handle = Math.abs(time - startSeconds) < Math.abs(time - endSeconds) ? "start" : "end";
+  pointerSelection = {handle, anchor: time, start: startSeconds, end: endSeconds};
+  el("waveform").setPointerCapture(event.pointerId); dragSelection(event);
+});
+el("waveform").addEventListener("pointermove", dragSelection);
+el("waveform").addEventListener("lostpointercapture", () => { pointerSelection = null; });
+window.addEventListener("resize", drawWave);
+el("preview-ref").addEventListener("click", async () => {
+  if (previewSource) { stopPreview(); return; }
+  if (!readBounds()) return;
+  try {
+    const ctx = audioEngine();
+    await ctx.resume();
+    if (!referenceBuffer) return;
+    previewSource = ctx.createBufferSource();
+    previewSource.buffer = referenceBuffer;
+    previewSource.connect(ctx.destination);
+    previewSource.onended = stopPreview;
+    previewSource.start(0, startSeconds, endSeconds - startSeconds);
+    el("preview-ref").textContent = "Остановить";
+  } catch (error) { stopPreview(); report(error, "ref-error"); }
+});
+el("reference-form").addEventListener("submit", async event => {
+  event.preventDefault();
+  if (savingReference || !readBounds() || !referenceSource) return;
+  savingReference = true;
+  const id = selectedDraft;
+  const name = el("preset-name").value.trim();
+  const close = document.querySelector('[data-close="reference-dialog"]');
+  stopPreview(); close.disabled = true; el("trim-fields").disabled = true;
+  el("ref-file").disabled = true; el("ref-presets").disabled = true;
+  el("ref-status").textContent = "Применяем фрагмент…";
+  try {
+    let selected = referenceSource.id;
+    if (!selected || name || startSeconds !== 0 || Math.abs(endSeconds - referenceBuffer.duration) > .001) {
+      const data = new FormData();
+      if (referenceSource.file) data.append("file", referenceSource.file);
+      else data.append("source_id", referenceSource.id);
+      data.append("start", String(startSeconds)); data.append("end", String(endSeconds));
+      if (name) data.append("name", name);
+      const result = await api("/api/references", "POST", data);
+      selected = result.id;
+      if (name) state.presets.push({id: result.id, name});
+    }
+    if (selectedDraft === id) {
+      referenceId = selected;
+      renderRefLabel(); markChanged(); await persistDraft();
+    }
+    el("reference-dialog").close(); await refresh();
+  } catch (error) { report(error, "ref-error"); el("ref-status").textContent = "Не удалось применить фрагмент."; }
+  finally {
+    savingReference = false; close.disabled = false; el("trim-fields").disabled = !referenceBuffer;
+    el("ref-file").disabled = false; el("ref-presets").disabled = false;
+  }
+});
+el("reference-dialog").addEventListener("cancel", event => { if (savingReference) event.preventDefault(); });
+document.querySelector('form[action="/logout"]').addEventListener("submit", () => {
+  try {
+    for (const key of Object.keys(sessionStorage)) if (key.startsWith("studio.")) sessionStorage.removeItem(key);
+  } catch { /* The session can still be closed without browser storage. */ }
+});
+poll();

@@ -1,0 +1,269 @@
+"""Persistent FIFO for a single ACE-Step generator."""
+
+import asyncio
+import fcntl
+import json
+import shutil
+import sqlite3
+import time
+from contextlib import contextmanager
+from pathlib import Path
+
+from app.clients.ace_step import AceError, AceStep, SubmissionUncertain, generation_payload
+
+
+ACTIVE = "('running', 'timed_out', 'finishing')"
+TIMEOUT = "Генерация длится больше 3 минут. Проверьте ACE-Step. Следующая заявка ждёт."
+EXPIRED = "Генерация превысила лимит в 3 минуты."
+LOST = "Нет подтверждения отправки. Проверяем, свободен ли генератор."
+
+
+class Queue:
+    def __init__(self, data_dir: Path, ace: AceStep, poll_interval: float = 2.5, deadline: float = 180):
+        self.root = Path(data_dir)
+        self.tracks = self.root / "tracks"
+        self.clips = self.root / "queue-clips"
+        self.tracks.mkdir(parents=True, exist_ok=True)
+        self.clips.mkdir(exist_ok=True)
+        self.ace = ace
+        self.poll_interval = poll_interval
+        self.deadline = deadline
+        with self._db() as db:
+            db.execute("PRAGMA journal_mode=WAL")
+            db.execute("""
+                CREATE TABLE IF NOT EXISTS jobs (
+                    seq INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT UNIQUE NOT NULL,
+                    request TEXT NOT NULL, brief TEXT NOT NULL, clip TEXT,
+                    status TEXT NOT NULL, stage TEXT NOT NULL, error TEXT, progress INTEGER,
+                    created_at REAL NOT NULL, submitted_at REAL, ready_at REAL, last_update REAL,
+                    remote_id TEXT, audio_route TEXT, idle_since REAL
+                )
+            """)
+            db.execute(f"CREATE UNIQUE INDEX IF NOT EXISTS single_active ON jobs((1)) WHERE status IN {ACTIVE}")
+
+    @contextmanager
+    def _db(self):
+        db = sqlite3.connect(self.root / "queue.sqlite3", timeout=10)
+        db.row_factory = sqlite3.Row
+        try:
+            with db:
+                yield db
+        finally:
+            db.close()
+
+    def enqueue(self, draft_id: str, request: str, brief: dict, reference: Path | None = None) -> str:
+        with self._db() as db:
+            db.execute("BEGIN IMMEDIATE")
+            if db.execute("SELECT 1 FROM jobs WHERE id=?", (draft_id,)).fetchone():
+                return draft_id
+            generation_payload(brief)
+            row = db.execute("""
+                INSERT INTO jobs(id, request, brief, created_at, status, stage)
+                VALUES (?, ?, ?, ?, 'queued', 'В очереди')
+            """, (draft_id, request, json.dumps(brief, ensure_ascii=False), time.time()))
+            if reference is not None:
+                suffix = reference.suffix.lower()
+                if not (suffix[1:].isalnum() and len(suffix) <= 8):
+                    suffix = ".audio"
+                clip = self.clips / f"{row.lastrowid}{suffix}"
+                try:
+                    shutil.copyfile(reference, clip)
+                except OSError as exc:
+                    clip.unlink(missing_ok=True)
+                    raise ValueError("Не удалось приложить аудиореференс.") from exc
+                db.execute("UPDATE jobs SET clip=? WHERE id=?", (clip.name, draft_id))
+        return draft_id
+
+    def state(self) -> list[dict]:
+        with self._db() as db:
+            rows = db.execute("""
+                SELECT id, request, status, stage, error, progress, created_at, ready_at, last_update
+                FROM jobs WHERE status != 'removed' ORDER BY seq
+            """).fetchall()
+        jobs = []
+        waiting = 0
+        for row in rows:
+            job = dict(row)
+            if job["status"] == "finishing":
+                job["status"] = "running"
+            job["position"] = None
+            if job["status"] == "queued":
+                waiting += 1
+                job["position"] = waiting
+            job["deletable"] = job["status"] in {"ready", "failed"}
+            jobs.append(job)
+        return jobs
+
+    def media(self, job_id: str) -> Path | None:
+        with self._db() as db:
+            row = db.execute("SELECT seq FROM jobs WHERE id=? AND status='ready'", (job_id,)).fetchone()
+        if row:
+            path = self.tracks / f"{row['seq']}.mp3"
+            if path.is_file():
+                return path
+        return None
+
+    def withdraw(self, job_id: str) -> None:
+        self._remove(("queued",), job_id)
+
+    def delete(self, job_id: str) -> None:
+        self._remove(("ready", "failed"), job_id)
+
+    def clear_history(self) -> None:
+        self._remove(("ready", "failed"), None)
+
+    def _remove(self, statuses: tuple[str, ...], job_id: str | None) -> None:
+        filters = "status IN (" + ", ".join("?" for _ in statuses) + ")"
+        params = list(statuses)
+        if job_id is not None:
+            filters += " AND id=?"
+            params.append(job_id)
+        with self._db() as db:
+            db.execute("BEGIN IMMEDIATE")
+            rows = db.execute(f"SELECT seq, clip FROM jobs WHERE {filters}", params).fetchall()
+            if not rows and job_id is not None:
+                raise ValueError("Эту заявку уже нельзя удалить или снять с очереди.")
+            # Keep only a tombstone so a delayed second approval cannot resubmit.
+            db.execute(f"""
+                UPDATE jobs SET status='removed', request='', brief='', stage='', remote_id=NULL,
+                    audio_route=NULL, error=NULL WHERE {filters}
+            """, params)
+        for row in rows:
+            self._delete_files(row)
+
+    def _delete_files(self, row: sqlite3.Row) -> None:
+        (self.tracks / f"{row['seq']}.mp3").unlink(missing_ok=True)
+        if row["clip"]:
+            (self.clips / row["clip"]).unlink(missing_ok=True)
+
+    def _recover_files(self) -> None:
+        # Files can outlive their SQL transaction if the process is killed.
+        with self._db() as db:
+            db.execute("BEGIN IMMEDIATE")
+            live_clips = {r[0] for r in db.execute("""
+                SELECT clip FROM jobs WHERE clip IS NOT NULL AND status IN
+                ('queued', 'running', 'timed_out', 'finishing')
+            """)}
+            for clip in self.clips.iterdir():
+                if clip.stem.isdecimal() and clip.name not in live_clips:
+                    clip.unlink(missing_ok=True)
+            for row in db.execute("SELECT seq FROM jobs WHERE status='removed'"):
+                (self.tracks / f"{row['seq']}.mp3").unlink(missing_ok=True)
+        for directory in self.tracks.glob(".encoding-*"):
+            if directory.is_dir() and not directory.is_symlink():
+                shutil.rmtree(directory)
+
+    def _next(self) -> tuple[sqlite3.Row | None, bool]:
+        with self._db() as db:
+            db.execute("BEGIN IMMEDIATE")
+            current = db.execute(f"SELECT * FROM jobs WHERE status IN {ACTIVE}").fetchone()
+            if current:
+                return current, False
+            # Commit the submission intent before sending a non-idempotent POST.
+            row = db.execute("""
+                UPDATE jobs SET status='running', stage='Отправляем в ACE-Step', submitted_at=?
+                WHERE seq=(SELECT MIN(seq) FROM jobs WHERE status='queued') RETURNING *
+            """, (time.time(),)).fetchone()
+            return row, row is not None
+
+    def _update(self, seq: int, **values) -> None:
+        assignments = ", ".join(f"{key}=?" for key in values)
+        with self._db() as db:
+            db.execute(f"UPDATE jobs SET {assignments} WHERE seq=?", (*values.values(), seq))
+
+    def _ended(self, row: sqlite3.Row, error: str | None = None) -> None:
+        now = time.time()
+        self._update(row["seq"], status="failed" if error else "ready",
+                     stage="Ошибка" if error else "Готово", progress=None if error else 100,
+                     error=error, ready_at=None if error else now, audio_route=None, remote_id=None)
+        if row["clip"]:
+            (self.clips / row["clip"]).unlink(missing_ok=True)
+
+    async def _reconcile(self, row: sqlite3.Row, reason: str) -> None:
+        # Two consecutive idle observations avoid releasing the slot on a brief
+        # transition between the upstream queue and its worker.
+        try:
+            idle = await self.ace.idle()
+        except AceError:
+            idle = False
+        now = time.time()
+        if idle and row["idle_since"] is not None and now - row["idle_since"] >= self.poll_interval:
+            self._ended(row, reason)
+        else:
+            first_idle = row["idle_since"] if row["idle_since"] is not None else now
+            self._update(row["seq"], idle_since=first_idle if idle else None)
+
+    async def _poll(self, row: sqlite3.Row) -> None:
+        seq = row["seq"]
+        expired = time.time() - row["submitted_at"] >= self.deadline
+        if expired and row["status"] != "timed_out":
+            self._update(seq, status="timed_out", stage=TIMEOUT, error=TIMEOUT, progress=None)
+        if not row["remote_id"]:
+            if not expired:
+                self._update(seq, stage=LOST, error=LOST)
+            await self._reconcile(row, EXPIRED if expired else "Не удалось подтвердить отправку в ACE-Step.")
+            return
+        try:
+            update = await self.ace.query(row["remote_id"])
+        except AceError as exc:
+            if expired:
+                await self._reconcile(row, EXPIRED)
+            else:
+                self._update(seq, stage=str(exc), error=str(exc), progress=None)
+            return
+        now = time.time()
+        expired = expired or now - row["submitted_at"] >= self.deadline
+        if expired:
+            if update.status in (1, 2):
+                self._ended(row, EXPIRED)
+            else:
+                self._update(seq, status="timed_out", stage=TIMEOUT, error=TIMEOUT,
+                             progress=None, last_update=now)
+                await self._reconcile(row, EXPIRED)
+        elif update.status == 2:
+            self._ended(row, "ACE-Step сообщил об ошибке генерации.")
+        elif update.status == 1:
+            self._update(seq, status="finishing", stage="Подготавливаем файл", progress=99,
+                         audio_route=update.file, error=None, last_update=now)
+        else:
+            self._update(seq, progress=update.progress, stage=update.stage, error=None, last_update=now)
+
+    async def _step(self) -> None:
+        row, fresh = self._next()
+        if row is None:
+            return
+        if fresh:
+            try:
+                clip = self.clips / row["clip"] if row["clip"] else None
+                remote_id = await self.ace.submit(json.loads(row["brief"]), clip)
+                self._update(row["seq"], remote_id=remote_id, stage="Задание принято", last_update=time.time())
+            except SubmissionUncertain as exc:
+                self._update(row["seq"], stage=str(exc), error=str(exc))
+            except (AceError, ValueError, OSError) as exc:
+                error = str(exc) if isinstance(exc, AceError) else "Не удалось отправить заявку в ACE-Step."
+                self._ended(row, error)
+        elif row["status"] == "finishing":
+            destination = self.tracks / f"{row['seq']}.mp3"
+            try:
+                if not destination.is_file():
+                    await self.ace.save_audio(row["audio_route"], destination)
+                self._ended(row)
+            except (AceError, OSError, TimeoutError) as exc:
+                error = str(exc) if isinstance(exc, AceError) else "Не удалось сохранить трек."
+                self._ended(row, error)
+        else:
+            await self._poll(row)
+
+    async def run(self) -> None:
+        # An overlapping application restart must not create two submitters.
+        with (self.root / "queue.lock").open("a") as lock:
+            while True:
+                try:
+                    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    break
+                except BlockingIOError:
+                    await asyncio.sleep(self.poll_interval)
+            self._recover_files()
+            while True:
+                await self._step()
+                await asyncio.sleep(self.poll_interval)

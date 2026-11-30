@@ -1,0 +1,9 @@
+**
+!pyproject.toml
+!app/
+!app/**
+!docs/
+!docs/song_brief_prompt.md
+!tests/
+!tests/**
+**/__pycache__/
