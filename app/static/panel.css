@@ -99,13 +99,24 @@ h2 { font-size: clamp(1.16rem,2vw,1.48rem); line-height: 1.2; font-weight: 675; 
 .player-title { margin: 0 0 .65rem; }
 #player { width: 100%; height: 2.65rem; vertical-align: middle; }
 #player-status:not(:empty) { margin-top: .5rem; }
+#player-lyrics { margin-top: 1rem; border-top: 1px solid var(--line); padding-top: .85rem; }
+#player-lyrics-content { max-height: 24rem; overflow-y: auto; }
+#player-lyrics h3,.history-content h3 { margin: 0 0 .4rem; font-size: .9rem; }
+.song-text { white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.6; }
 .audio-mark { height: 1.45rem; gap: 3px; } .audio-mark i { height: .45rem; background: #818a79; } .audio-mark i:nth-child(2),.audio-mark i:nth-child(4) { height: .85rem; } .audio-mark i:nth-child(3) { height: 1.3rem; }
 .playing .audio-mark i { background: var(--green); animation: meter .7s ease-in-out infinite alternate; } .playing .audio-mark i:nth-child(2n) { animation-delay: -.35s; }
 @keyframes meter { to { transform: scaleY(.45); } }
 .history-panel { margin: 1.15rem 0 3rem; }
-.history-row { display: flex; gap: 1rem; align-items: center; justify-content: space-between; }
-.history-row > div:first-child { flex: 1; min-width: 0; }
+.history-row { display: grid; grid-template-columns: minmax(0,1fr) auto; gap: .55rem 1rem; align-items: start; }
+.history-row .meta { margin-top: .2rem; }
 .history-row .actions { justify-content: flex-end; }
+.history-details { grid-column: 1 / -1; min-width: 0; }
+.history-details summary { cursor: pointer; width: fit-content; font-size: .85rem; color: var(--accent); }
+.history-details summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+.history-content { background: var(--field); border-left: 2px solid var(--line); margin-top: .65rem; padding: .9rem 1rem; }
+.ace-params { display: grid; grid-template-columns: minmax(0,auto) 1fr; gap: .25rem 1rem; font-size: .85rem; overflow-wrap: anywhere; }
+.ace-params dt { color: var(--muted); }
+.ace-params dd { margin: 0; }
 dialog { width: min(540px, calc(100% - 1.6rem)); max-height: 90vh; padding: 0; color: var(--text); }
 #reference-dialog { width: min(690px, calc(100% - 1.6rem)); }
 dialog::backdrop { background: #070908bb; }
@@ -139,12 +150,12 @@ dialog::backdrop { background: #070908bb; }
 .login-card h1 { font-size: 2.2rem; margin: 2rem 0 1.35rem; }
 @media(max-width:760px) {
   .shell { width: calc(100% - 2rem); } .workspace { grid-template-columns: minmax(0,1fr); }
-  .page-title { margin: 1.8rem 0 1.2rem; } .history-row { flex-wrap: wrap; }
+  .page-title { margin: 1.8rem 0 1.2rem; }
   .brief-params { grid-template-columns: 1fr 1fr; }
 }
 @media(max-width:460px) {
   .mast-inner nav { gap: 0; } .nav-btn { padding: .55rem .35rem; font-size: .8rem; }
   .ref-sources { grid-template-columns: 1fr; } .trim-row { grid-template-columns: 1fr 1fr; } .ref-transport { justify-content: end; }
-  .history-row > div:first-child { flex-basis: 100%; } .history-row .actions { justify-content: flex-start; }
+  .history-row { grid-template-columns: minmax(0,1fr); } .history-row .actions { justify-content: flex-start; }
 }
 @media(prefers-reduced-motion:reduce) { *,*::before,*::after { animation: none !important; } }

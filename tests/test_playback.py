@@ -8,9 +8,11 @@ import pytest
 pw = pytest.importorskip("playwright.async_api", reason="Install the browser test extra to run Chromium tests")
 
 
-async def submit_song(page, title):
+async def submit_song(page, title, lyrics=None):
     await page.locator("#request").fill(title)
     await page.locator("#create-draft").click()
+    if lyrics is not None:
+        await page.locator("#brief-lyrics").fill(lyrics)
     await page.locator("#approve-draft").click()
     await pw.expect(page.locator("#draft-panel")).to_be_hidden()
 
@@ -120,3 +122,66 @@ async def test_reload_recovers_a_completion_without_replaying_history(studio, up
     await pw.expect(page.locator("#history-count")).to_have_text("1")
     await pw.expect(page.locator("#player")).not_to_have_attribute("src", re.compile(".+"))
     assert await page.evaluate("heard") == {"notes": [], "tracks": []}
+
+
+async def test_history_and_player_share_approved_lyrics_across_track_changes(studio):
+    page = studio
+    await configure_audio(page, "off", False)
+    lyrics = "[Verse - quiet]\nЛапы в руки (пора)\n\n[Chorus]\n[shout] Вместе!"
+    first_read = asyncio.Event()
+    release = asyncio.Event()
+    reads = []
+
+    async def delay_first_detail(route):
+        reads.append(route.request.url)
+        if len(reads) == 1:
+            first_read.set()
+            await release.wait()
+        await route.continue_()
+
+    await page.route("**/api/history/*", delay_first_detail)
+    try:
+        await submit_song(page, "Авторский текст", lyrics)
+        await asyncio.wait_for(first_read.wait(), timeout=15)
+        first = page.locator(".history-row").filter(has_text="Авторский текст")
+        await first.locator("summary").click()
+        await submit_song(page, "Другой трек", "[Intro]\nПесня льётся")
+        second = page.locator(".history-row").filter(has_text="Другой трек")
+        await second.get_by_role("button", name="Слушать").click()
+        display = page.locator("#player-lyrics-content")
+        await pw.expect(display).to_have_text("Песня льётся")
+        release.set()
+        await pw.expect(first.get_by_text("Текст для ACE-Step", exact=True)).to_be_visible()
+        assert await first.locator(".song-text").last.text_content() == lyrics
+        await pw.expect(display).to_have_text("Песня льётся")
+        await pw.expect(first.locator(".history-content")).to_contain_text("vocal_language")
+        await pw.expect(first.locator(".history-metrics")).to_contain_text("Трек 0:02")
+        await pw.expect(first.locator(".history-metrics")).to_contain_text("Токены OpenRouter — 200")
+        await pw.expect(first.locator(".history-metrics")).to_contain_text("Стоимость — 0,0012")
+        await first.get_by_role("button", name="Слушать").click()
+        await pw.expect(page.locator("#player-title")).to_have_text("Авторский текст")
+        assert await display.text_content() == "Лапы в руки (пора)\n\nВместе!"
+        assert len(reads) == len(set(reads)) == 2
+        await first.get_by_role("button", name="Удалить").click()
+        await page.locator("#confirm-accept").click()
+        await pw.expect(first).to_have_count(0)
+        await pw.expect(display).to_have_text("Песня льётся")
+    finally:
+        release.set()
+
+
+async def test_history_distinguishes_free_tiny_and_unreported_costs(studio):
+    page = studio
+    initial = await (await page.request.get("/api/state")).json()
+    job = {"status": "failed", "created_at": 1700000000, "deletable": True, "elapsed_seconds": 3}
+    initial["jobs"] = [
+        {**job, "id": "legacy", "request": "Старая заявка", "usage": None},
+        {**job, "id": "free", "request": "Бесплатная модель", "usage": {"total_tokens": 0, "cost_usd": "0"}},
+        {**job, "id": "tiny", "request": "Малая стоимость", "usage": {"total_tokens": 1, "cost_usd": "0.000000001"}},
+    ]
+    await page.route("**/api/state", lambda route: route.fulfill(json=initial))
+    await page.reload()
+    metrics = page.locator(".history-metrics")
+    await pw.expect(metrics.nth(2)).to_contain_text("Токены OpenRouter — нет данных · Стоимость — нет данных")
+    await pw.expect(metrics.nth(1)).to_contain_text("Токены OpenRouter — 0 · Стоимость — 0,00")
+    await pw.expect(metrics.nth(0)).to_contain_text("Стоимость — < 0,00000001")

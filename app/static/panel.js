@@ -99,9 +99,11 @@ let playerId = null;
 let stagedTrack = null; // "ready" or "history" until the streamer starts playback.
 let waitingTracks = [];
 let audioContext;
+const historyDetails = new Map();
 
 const encoded = (id) => encodeURIComponent(id);
 const draftPath = (id) => "/api/drafts/" + encoded(id);
+const historyPath = (id) => "/api/history/" + encoded(id);
 const audioPath = (id) => "/api/audio/" + encoded(id);
 const refPath = (id) => "/api/references/" + encoded(id) + "/audio";
 const active = (job) => ["queued", "running"].includes(job.status) || (job.status === "timed_out" && !job.deletable);
@@ -318,28 +320,117 @@ function renderJobs() {
     return row;
   });
   updateRows("jobs", queueItems, "Подтверждённые заявки появятся здесь.");
-  const historyItems = history.map(job => {
-    const row = dom("div", "history-row");
-    row.dataset.id = job.id;
-    const info = dom("div");
-    const timestamp = job.ready_at || job.created_at;
-    const date = timestamp ? new Date(timestamp * 1000).toLocaleString("ru", {day:"2-digit",month:"2-digit",year:"numeric",hour:"2-digit",minute:"2-digit"}) : "";
-    info.append(dom("div", "item-title", job.request), dom("p", "meta", [date, job.status === "ready" ? "Готово" : "Ошибка"].filter(Boolean).join(" · ")));
-    if (job.error) info.append(dom("p", "danger", job.error));
-    const actions = dom("div", "actions");
-    if (job.status === "ready") {
-      actions.append(action("Слушать", "", () => playJob(job)));
-      const download = dom("a", "button-link", "Скачать");
-      download.href = audioPath(job.id) + "?download=true";
-      actions.append(download);
+  renderHistory(history);
+}
+
+const costFormat = new Intl.NumberFormat("ru", {
+  style: "currency", currency: "USD", currencyDisplay: "narrowSymbol", maximumFractionDigits: 8,
+});
+
+function songTime(seconds) {
+  if (!Number.isFinite(seconds)) return "нет данных";
+  const whole = Math.round(seconds);
+  return Math.floor(whole / 60) + ":" + String(whole % 60).padStart(2, "0");
+}
+
+function historyMetrics(job) {
+  const parts = ["Генерация " + songTime(job.elapsed_seconds)];
+  if (job.status === "ready") parts.push("Трек " + songTime(job.duration_seconds));
+  const tokens = job.usage?.total_tokens;
+  const cost = job.usage?.cost_usd;
+  let price = "нет данных";
+  if (cost != null && Number.isFinite(Number(cost))) {
+    price = cost > 0 && cost < 1e-8 ? "< " + costFormat.format(1e-8) : costFormat.format(Number(cost));
+  }
+  parts.push("Токены OpenRouter — " + (tokens?.toLocaleString("ru") ?? "нет данных"), "Стоимость — " + price);
+  return parts.join(" · ");
+}
+
+function getHistoryDetail(id) {
+  if (!historyDetails.has(id)) {
+    const request = api(historyPath(id)).catch(error => {
+      historyDetails.delete(id);
+      throw error;
+    });
+    historyDetails.set(id, request);
+  }
+  return historyDetails.get(id);
+}
+
+const parameterLabels = {
+  bpm: "Темп", time_signature: "Размер", vocal_language: "Язык вокала", audio_duration: "Длина, с",
+  thinking: "Обдумывание", use_cot_caption: "Переработка описания", batch_size: "Число треков", audio_format: "Формат",
+};
+
+async function showHistoryDetail(job, content) {
+  content.textContent = "Загрузка…";
+  try {
+    const data = await getHistoryDetail(job.id);
+    if (!content.isConnected) return;
+    const fields = data.payload;
+    if (!fields) { content.textContent = "Параметры ACE-Step для этой записи недоступны."; return; }
+    const params = dom("dl", "ace-params");
+    for (const [key, value] of Object.entries(fields)) {
+      if (key === "prompt" || key === "lyrics") continue;
+      params.append(dom("dt", "", parameterLabels[key] ? parameterLabels[key] + " (" + key + ")" : key),
+                    dom("dd", "", JSON.stringify(value)));
     }
-    if (job.deletable) actions.append(action("Удалить", "text-btn danger", async () => {
-      await api("/api/history/" + encoded(job.id), "DELETE"); await refresh();
-    }, [job.status === "ready" ? "Удалить запись и аудиофайл?" : "Удалить запись из истории?", job.request, "Удалить"]));
-    row.append(info, actions);
-    return row;
+    params.append(dom("dt", "", "Аудиореференс"), dom("dd", "", data.has_reference ? "Приложен" : "Нет"));
+    content.replaceChildren(dom("h3", "", "Стиль и звучание"), dom("p", "song-text", fields.prompt), params,
+                            dom("h3", "", "Текст для ACE-Step"), dom("div", "song-text", fields.lyrics));
+    const row = content.closest(".history-row");
+    row.querySelector(".history-metrics").textContent = historyMetrics({...job, ...data});
+  } catch {
+    content.replaceChildren(dom("p", "meta", "Не удалось загрузить параметры."),
+                            action("Повторить", "text-btn", () => showHistoryDetail(job, content)));
+  }
+}
+
+function createHistoryRow(job) {
+  const row = dom("article", "history-row");
+  row.dataset.id = job.id;
+  const info = dom("div");
+  const timestamp = job.ready_at || job.created_at;
+  const date = new Date(timestamp * 1000).toLocaleString("ru", {day:"2-digit",month:"2-digit",year:"numeric",hour:"2-digit",minute:"2-digit"});
+  const metrics = dom("p", "meta history-metrics");
+  metrics.title = "Время генерации считается от отправки в ACE-Step до сохранения MP3 или ошибки.";
+  info.append(dom("div", "item-title", job.request), dom("p", "meta", date + " · " + (job.status === "ready" ? "Готово" : "Ошибка")), metrics);
+  if (job.error) info.append(dom("p", "danger", job.error));
+  const actions = dom("div", "actions");
+  if (job.status === "ready") {
+    actions.append(action("Слушать", "", () => playJob(job)));
+    const download = dom("a", "button-link", "Скачать");
+    download.href = audioPath(job.id) + "?download=true";
+    actions.append(download);
+  }
+  if (job.deletable) actions.append(action("Удалить", "text-btn danger", async () => {
+    await api(historyPath(job.id), "DELETE"); await refresh();
+  }, [job.status === "ready" ? "Удалить запись и аудиофайл?" : "Удалить запись из истории?", job.request, "Удалить"]));
+  const details = dom("details", "history-details");
+  const content = dom("div", "history-content");
+  details.append(dom("summary", "", "Параметры ACE-Step"), content);
+  details.addEventListener("toggle", () => { if (details.open) showHistoryDetail(job, content); });
+  row.append(info, actions, details);
+  return row;
+}
+
+function renderHistory(history) {
+  const list = el("history");
+  const ids = new Set(history.map(job => job.id));
+  for (const id of historyDetails.keys()) if (!ids.has(id)) historyDetails.delete(id);
+  if (!history.length) { updateRows("history", [], "Здесь сохраняются готовые треки и результаты заявок."); return; }
+  const rows = new Map();
+  for (const row of [...list.children]) {
+    if (ids.has(row.dataset.id)) rows.set(row.dataset.id, row);
+    else row.remove();
+  }
+  history.forEach((job, index) => {
+    const row = rows.get(job.id) || createHistoryRow(job);
+    const metrics = row.querySelector(".history-metrics");
+    const text = historyMetrics(job);
+    if (metrics.textContent !== text) metrics.textContent = text;
+    if (row !== list.children[index]) list.insertBefore(row, list.children[index] || null);
   });
-  updateRows("history", historyItems, "Здесь сохраняются готовые треки и результаты заявок.");
 }
 function updateRows(id, rows, emptyText) {
   const node = el(id);
@@ -388,12 +479,31 @@ async function playSignal(name) {
   });
 }
 let startingPlayback = false;
+async function showPlayerLyrics(id) {
+  const section = el("player-lyrics");
+  const content = el("player-lyrics-content");
+  section.hidden = false;
+  content.textContent = "Загрузка…";
+  try {
+    const data = await getHistoryDetail(id);
+    if (playerId !== id) return;
+    const lyrics = (data.payload?.lyrics ?? "").replace(/\[[^\]\n]*\]/g, "")
+      .replace(/[ \t]+/g, " ").replace(/ *\r?\n */g, "\n").replace(/\n{3,}/g, "\n\n").trim();
+    content.textContent = lyrics || "Нет текста для отображения.";
+  } catch {
+    if (playerId !== id) return;
+    content.replaceChildren(dom("p", "meta", "Не удалось загрузить текст песни."),
+                            action("Повторить", "text-btn", () => showPlayerLyrics(id)));
+  }
+}
+
 function selectTrack(job, staged = null) {
   playerId = job.id;
   stagedTrack = staged;
   el("player-title").textContent = job.request;
   el("player").src = audioPath(job.id);
   el("player-status").textContent = "";
+  showPlayerLyrics(job.id);
 }
 async function playJob(job) {
   waitingTracks = waitingTracks.filter(id => id !== job.id);
@@ -428,6 +538,8 @@ function handleReady() {
     player.pause(); player.removeAttribute("src"); player.load(); playerId = null;
     stagedTrack = null;
     el("player-title").textContent = "Трек не выбран"; el("player-status").textContent = "";
+    el("player-lyrics").hidden = true;
+    el("player-lyrics-content").replaceChildren();
   }
   waitingTracks = waitingTracks.filter(id => ids.has(id));
   for (const job of fresh) {
