@@ -16,4 +16,5 @@
   <Config Name="Глубина рассуждения OpenRouter" Target="OPENROUTER_REASONING_EFFORT" Default="low" Mode="" Description="Уровень рассуждения для подготовки черновика. none → low → medium → high → xhigh → max" Type="Variable" Display="always" Required="false" Mask="false">low</Config>
   <Config Name="Логин администратора" Target="ADMIN_USERNAME" Default="" Mode="" Description="Имя для входа в панель." Type="Variable" Display="always" Required="true" Mask="false"/>
   <Config Name="Пароль администратора" Target="ADMIN_PASSWORD" Default="" Mode="" Description="Пароль для входа в панель." Type="Variable" Display="always" Required="true" Mask="true"/>
+  <Config Name="Доверенные адреса прокси" Target="FORWARDED_ALLOW_IPS" Default="127.0.0.1,::1" Mode="" Description="Для учёта попыток входа по адресу посетителя укажите IP своего обратного прокси, видимый из контейнера. Несколько адресов разделяйте запятыми." Type="Variable" Display="advanced" Required="false" Mask="false">127.0.0.1,::1</Config>
 </Container>

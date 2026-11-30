@@ -16,6 +16,7 @@ from starlette.types import Receive, Scope, Send
 
 from app.briefs import Brief, EditableBrief
 from app.clients.openrouter import OpenRouterError
+from app.login_throttle import LoginThrottle
 from app.sources.manual import ManualRequest
 from app.song_catalog import song_catalog
 from app.storage import SESSION_SECONDS
@@ -87,6 +88,7 @@ class TrackResponse(FileResponse):
 
 def attach_routes(app: FastAPI):
     state = app.state
+    login_throttle = LoginThrottle()
     # An approval must include charges from any regeneration already in flight.
     draft_locks: WeakValueDictionary[str, asyncio.Lock] = WeakValueDictionary()
 
@@ -133,11 +135,21 @@ def attach_routes(app: FastAPI):
     @app.post("/login")
     async def login(request: Request):
         username, password = await read_login_credentials(request)
+        source = request.client.host if request.client else "unknown"
+        # Keep the limit check and credential outcome together on the single HTTP worker.
+        retry_after = login_throttle.retry_after(source)
+        if retry_after:
+            return templates.TemplateResponse(
+                request=request, name="login.html", status_code=429, headers={"Retry-After": str(retry_after)},
+                context={"error": f"Слишком много попыток входа. Повторите через {retry_after} с."},
+            )
         correct_name = secrets.compare_digest(username.encode(), state.config.username.encode())
         correct_password = secrets.compare_digest(password.encode(), state.config.password.encode())
         if not (correct_name and correct_password):
+            login_throttle.record_failure(source)
             return templates.TemplateResponse(request=request, name="login.html", status_code=401,
                                               context={"error": "Проверьте логин и пароль."})
+        login_throttle.record_success(source)
         response = RedirectResponse("/", status_code=303)
         response.set_cookie(COOKIE, state.store.new_session(), max_age=SESSION_SECONDS,
                             httponly=True, samesite="strict",
