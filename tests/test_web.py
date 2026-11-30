@@ -1,6 +1,8 @@
 import asyncio
 import io
+import os
 import shutil
+import sqlite3
 import threading
 import time
 import wave
@@ -42,6 +44,41 @@ def jobs_matching(client, condition):
             return jobs
         time.sleep(0.01)
     pytest.fail(f"Queue did not reach expected state: {jobs}")
+
+
+@pytest.mark.parametrize(("name", "mode", "code"), [
+    ("panel.sqlite3", "rw", sqlite3.SQLITE_CANTOPEN),
+    ("queue.sqlite3", "ro", sqlite3.SQLITE_READONLY),
+])
+def test_startup_reports_unwritable_storage(tmp_path, monkeypatch, name, mode, code):
+    database = tmp_path / name
+    if mode == "ro":
+        database.touch()
+    connect = sqlite3.connect
+
+    def restricted_connect(path, **kwargs):
+        if path == database:
+            # Exercise SQLite open/write errors even when the tests run as root.
+            return connect(f"{database.as_uri()}?mode={mode}", uri=True, **kwargs)
+        return connect(path, **kwargs)
+
+    monkeypatch.setattr(sqlite3, "connect", restricted_connect)
+    with pytest.raises(sqlite3.OperationalError) as failure, panel(tmp_path, FakeServices()):
+        pass
+    assert failure.value.sqlite_errorcode & 0xff == code
+    assert f"DATA_DIR={tmp_path}" in failure.value.__notes__[0]
+    assert f"UID {os.geteuid()}" in failure.value.__notes__[0]
+
+
+def test_corrupt_database_is_preserved_and_reported_as_corrupt(tmp_path):
+    database = tmp_path / "panel.sqlite3"
+    contents = b"This file is not a SQLite database."
+    database.write_bytes(contents)
+    with pytest.raises(sqlite3.DatabaseError) as failure, panel(tmp_path, FakeServices()):
+        pass
+    assert failure.value.sqlite_errorcode == sqlite3.SQLITE_NOTADB
+    assert not getattr(failure.value, "__notes__", [])
+    assert database.read_bytes() == contents
 
 
 def test_model_recovery_draft_lifecycle_and_access(tmp_path):

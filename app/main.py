@@ -1,5 +1,8 @@
 import asyncio
+import errno
 import logging
+import os
+import sqlite3
 from contextlib import asynccontextmanager, suppress
 from pathlib import Path
 
@@ -28,11 +31,21 @@ def create_app(settings: Settings | None = None, *, transport=None, poll_interva
             state = app.state
             state.config = config
             state.health = health
-            state.store = Storage(config.data_dir, config.username, config.password)
-            state.refs = References(config.data_dir)
+            try:
+                state.store = Storage(config.data_dir, config.username, config.password)
+                state.refs = References(config.data_dir)
+                state.queue = Queue(config.data_dir, AceStep(http, config.ace_url, config.ace_key),
+                                    poll_interval=poll_interval, deadline=deadline)
+            except (sqlite3.OperationalError, OSError) as exc:
+                # Extended SQLite result codes store the primary code in the low byte.
+                code = getattr(exc, "sqlite_errorcode", 0) & 0xff
+                if (code in {sqlite3.SQLITE_CANTOPEN, sqlite3.SQLITE_READONLY, sqlite3.SQLITE_PERM}
+                        or getattr(exc, "errno", None) in {errno.EACCES, errno.EPERM, errno.EROFS}):
+                    exc.add_note(f"Проверьте хранилище DATA_DIR={config.data_dir}. "
+                                 f"Процессу с UID {os.geteuid()} нужны права записи в каталог и файлы баз SQLite. "
+                                 "Для каталога, подключённого с хоста, проверьте его права на хосте и режим rw.")
+                raise
             state.llm = OpenRouter(http, config.model, config.router_key, config.effort)
-            state.queue = Queue(config.data_dir, AceStep(http, config.ace_url, config.ace_key),
-                                poll_interval=poll_interval, deadline=deadline)
             # A crash can occur after durable enqueue and before the consumed draft is removed.
             consumed = {job["id"] for job in state.queue.state()}
             for draft in state.store.drafts():
