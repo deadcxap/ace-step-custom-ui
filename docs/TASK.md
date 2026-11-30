@@ -11,7 +11,7 @@ remote ACE-Step server; the app is only the control panel.
    "тяжёлый металл про кота, который проспал работу, женский хриплый вокал".
 3. The backend sends it to an LLM on OpenRouter using the system prompt in
    `docs/song_brief_prompt.md`. The reply is either the word `REJECT` or a
-   brief: `STYLE`, `BPM`, `DURATION`, `LYRICS`.
+   brief: `STYLE`, `BPM`, `DURATION`, `LYRICS`, `TIME`.
 4. The app shows the draft. She can edit any field, regenerate the draft, or
    discard it. Nothing is generated without her explicit approval: the lyrics
    will be sung on air.
@@ -52,6 +52,7 @@ as separate modules so a Twitch source can be added without rewrites.
   "bpm": 115,
   "audio_duration": 60,
   "vocal_language": "ru",
+  "time_signature": "<TIME from the brief>",
   "thinking": true,
   "use_cot_caption": false,
   "batch_size": 1,
@@ -65,6 +66,8 @@ Every field above matters:
   and drops details such as the vocal type.
 - `batch_size: 1` — the default is 2, which doubles the time.
 - `vocal_language` — set from the lyrics language (`ru` or `en`).
+- `time_signature` — taken from the `TIME` field of the LLM brief
+  (2, 3, 4 or 6). If the field is missing, send "4".
 - `audio_duration` — keep within 60–90 seconds for tests.
 
 The response contains `data.task_id`.
@@ -85,7 +88,7 @@ in `reference_audio`.
 ## Open points to resolve
 - MP3 is saved at 128 kbps by default. Find the bitrate parameter in
   `docs/ace-openapi.json` or the reference code (the original UI offers
-  320 kbps), or select a format with a convenient "size/quality" ratio.
+  320 kbps).
 - Verify the reference-audio upload with one manual request.
 - `docs/song_brief_prompt.md` is a starting point; adjust the parsing of the
   LLM reply to be tolerant of minor format deviations.
