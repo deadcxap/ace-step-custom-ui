@@ -46,6 +46,10 @@ with TestClient(create_app(config, transport=FakeServices().transport(), poll_in
     page = panel.get("/").raise_for_status()
     assert 'id="song-catalog"' in page.text
     if sys.argv[1] == "write":
+        saved = panel.patch("/api/admin/settings", json={"changes": {
+            "ACE_API_KEY": "mock-replacement", "PROJECT_NAME": "Test studio"}}).raise_for_status().json()
+        assert saved["fields"]["ACE_API_KEY"] == {"source": "override", "value": None}
+        panel.post("/api/admin/users", json={"username": "artist", "password": "test-artist"}).raise_for_status()
         panel.put("/api/settings", json=settings).raise_for_status()
         draft = panel.post("/api/drafts", json={"request": "Demo song"}).raise_for_status().json()
         panel.post(f"/api/drafts/{draft['id']}/approve", json={"brief": draft["brief"]}).raise_for_status()
@@ -55,9 +59,14 @@ with TestClient(create_app(config, transport=FakeServices().transport(), poll_in
             if jobs and jobs[0]["status"] in {"ready", "failed"}:
                 break
             time.sleep(0.05)
+    assert "Test studio" in panel.get("/admin").raise_for_status().text
+    assert (data / ".private/settings.key").stat().st_mode & 0o777 == 0o600
     state = panel.get("/api/state").raise_for_status().json()
     assert state["settings"] == settings and [job["status"] for job in state["jobs"]] == ["ready"]
     panel.get(f"/api/audio/{state['jobs'][0]['id']}").raise_for_status()
+    assert panel.post("/login", data={"username": "artist", "password": "test-artist"}, follow_redirects=False).status_code == 303
+    assert panel.get("/api/state").raise_for_status().json()["jobs"] == []
+    assert panel.get("/api/admin/settings").status_code == 403
 if unraid:
     assert (data.stat().st_uid, data.stat().st_gid, data.stat().st_mode & 0o777) == (99, 100, 0o755)
     existing = (data / "existing").stat()

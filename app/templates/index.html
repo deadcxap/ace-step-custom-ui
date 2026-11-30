@@ -1,15 +1,17 @@
 <!doctype html>
-<html lang="ru" data-studio="{{ request.state.user.id }}"><head>
+<html lang="ru" data-theme="{{ branding.theme }}" data-studio="{{ request.state.user.id }}"><head>
   <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="theme-color" content="#191c1b"><title>Пульт эфира · ACE-Step Studio</title>
-  <link rel="icon" type="image/svg+xml" href="/static/favicon.svg">
-  <link rel="stylesheet" href="/static/panel.css"><script defer src="/static/form-validation.js"></script>
+  <title>Пульт эфира · {{ branding.name }}</title>
+  <link rel="icon" href="{{ branding.logo or '/static/favicon.svg' }}">
+  <link rel="stylesheet" href="/static/panel.css"><link rel="stylesheet" href="/static/theme.css"><script defer src="/static/form-validation.js"></script>
   <script id="song-catalog" type="application/json">{{ song_catalog | tojson }}</script>
   <script defer src="/static/song-helpers.js"></script><script defer src="/static/panel.js"></script>
 </head><body>
   <header class="masthead"><div class="shell mast-inner">
-    <div class="brand"><span class="brand-mark" aria-hidden="true"><i></i><i></i><i></i><i></i></span>ACE-Step <b>Studio</b></div>
-    <nav aria-label="Сеанс"><button class="nav-btn" id="open-settings" type="button">Настройки</button>
+    {% include '_brand.html' %}
+    <nav aria-label="Сеанс"><span class="session-user" title="{{ request.state.user.username }}">{{ request.state.user.username }}</span>
+      {% if request.state.user.is_admin %}<a class="button-link nav-btn" href="/admin">Глобальные настройки</a>{% endif %}
+      <button class="nav-btn" id="open-settings" type="button">Настройки</button>
       <form method="post" action="/logout"><button class="nav-btn" type="submit">Выйти</button></form></nav>
   </div></header>
   <main class="shell">

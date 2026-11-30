@@ -1,6 +1,16 @@
 "use strict";
 
 const studioId = document.documentElement.dataset.studio;
+function clearStudioCache() {
+  try {
+    for (const key of Object.keys(sessionStorage)) if (key.startsWith("studio.")) sessionStorage.removeItem(key);
+  } catch { /* The studio can run without browser storage. */ }
+}
+try {
+  const previous = sessionStorage.getItem("studio.identity") || "admin";
+  if (previous !== studioId) clearStudioCache();
+  sessionStorage.setItem("studio.identity", studioId);
+} catch { /* Browser storage is optional. */ }
 const el = (id) => document.getElementById(id);
 const dom = (tag, className, text) => {
   const node = document.createElement(tag);
@@ -28,10 +38,12 @@ async function api(path, method = "GET", data) {
   try { response = await fetch(path, options); }
   catch { throw new Error("Не удалось связаться с панелью. Проверьте соединение."); }
   if (response.headers.get("X-Studio-Changed")) {
+    clearStudioCache();
     window.location.reload();
     throw new Error("Активная студия изменилась.");
   }
   if (response.status === 401) {
+    clearStudioCache();
     window.location.replace("/login");
     throw new Error("Сеанс завершён. Войдите снова.");
   }
@@ -1210,9 +1222,5 @@ el("reference-form").addEventListener("submit", async event => {
     el("ref-file").disabled = false; el("ref-presets").disabled = false;
   }
 });
-document.querySelector('form[action="/logout"]').addEventListener("submit", () => {
-  try {
-    for (const key of Object.keys(sessionStorage)) if (key.startsWith("studio.")) sessionStorage.removeItem(key);
-  } catch { /* The session can still be closed without browser storage. */ }
-});
+document.querySelector('form[action="/logout"]').addEventListener("submit", clearStudioCache);
 poll();

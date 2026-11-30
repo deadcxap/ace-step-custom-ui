@@ -1,0 +1,7 @@
+<div class="brand">
+  {% if branding.logo %}<img class="project-logo" src="{{ branding.logo }}" alt="">
+  {% else %}<span class="brand-mark" aria-hidden="true"><i></i><i></i><i></i><i></i></span>{% endif %}
+  <span class="brand-copy"><span>{% if branding.name == 'ACE-Step Studio' %}ACE-Step <b>Studio</b>{% else %}{{ branding.name }}{% endif %}</span>
+    {% if branding.caption %}<small>{{ branding.caption }}</small>{% endif %}
+  </span>
+</div>

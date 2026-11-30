@@ -18,13 +18,14 @@ from app.accounts import attach_account_routes
 from app.briefs import Brief, EditableBrief
 from app.clients.openrouter import OpenRouterError
 from app.login_throttle import LoginThrottle
-from app.sources.manual import ManualRequest
-from app.song_catalog import song_catalog
 from app.references import References
+from app.sources.manual import ManualRequest
 from app.storage import AccountConflict, SESSION_SECONDS, SessionExpired, StudioStorage
 from app.usage import add_usage, empty_usage
 
-templates = Jinja2Templates(directory=Path(__file__).parent / "templates")
+templates = Jinja2Templates(directory=Path(__file__).parent / "templates", context_processors=[
+    lambda request: {"branding": request.app.state.presentation.branding()},
+])
 COOKIE = "ace_session"
 MAX_LOGIN_BYTES = 8 * 1024
 logger = logging.getLogger("uvicorn.error.panel.drafts")
@@ -202,7 +203,12 @@ def attach_routes(app: FastAPI):
 
     @app.get("/")
     async def panel(request: Request):
-        return templates.TemplateResponse(request=request, name="index.html", context={"song_catalog": song_catalog()})
+        return templates.TemplateResponse(request=request, name="index.html",
+                                          context={"song_catalog": state.presentation.catalog()})
+
+    @app.get("/admin")
+    async def global_settings(request: Request):
+        return templates.TemplateResponse(request=request, name="admin.html")
 
     @app.get("/api/state")
     async def current_state(studio: SignedInStudio):

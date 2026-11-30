@@ -1,0 +1,163 @@
+{% macro setting(key, label, kind='text', choices=[]) %}
+  <div class="setting" data-setting="{{ key }}">
+    <label for="{{ key }}">{{ label }}</label>
+    {% if choices %}
+      <select id="{{ key }}" data-input="{{ key }}"><option value="" disabled></option>
+        {% for val, text in choices %}<option value="{{ val }}">{{ text }}</option>{% endfor %}
+      </select>
+    {% else %}
+      <input id="{{ key }}" data-input="{{ key }}" type="{{ kind }}"
+             autocomplete="{{ 'new-password' if kind == 'password' else 'off' }}" spellcheck="false">
+    {% endif %}
+    {{ field_actions(key) }}
+  </div>
+{% endmacro %}
+{% macro field_actions(key) %}
+  <div class="field-actions"><span class="hint" id="source-{{ key }}"></span>
+    <button type="button" class="reset-field" data-reset="{{ key }}" hidden>Сбросить</button>
+  </div>
+{% endmacro %}
+<!doctype html>
+<html lang="ru" data-theme="{{ branding.theme }}"><head>
+  <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Глобальные настройки · {{ branding.name }}</title>
+  <link rel="icon" href="{{ branding.logo or '/static/favicon.svg' }}">
+  <link rel="stylesheet" href="/static/panel.css"><link rel="stylesheet" href="/static/theme.css">
+  <link rel="stylesheet" href="/static/admin.css"><script defer src="/static/admin.js"></script>
+</head><body>
+  <header class="masthead"><div class="shell mast-inner">
+    {% include '_brand.html' %}
+    <nav aria-label="Навигация"><a class="button-link" id="back-to-studio" href="/">Вернуться в пульт</a></nav>
+  </div></header>
+  <main class="shell admin-shell">
+    <div class="page-title"><h1>Глобальные настройки</h1></div>
+    <div class="admin-layout">
+      <div class="admin-tabs" role="tablist" aria-label="Разделы настроек">
+        {% for id, name in [('appearance','Оформление'),('connections','Подключения'),('catalog','Каталог'),('users','Пользователи')] %}
+        <button type="button" role="tab" id="tab-{{ id }}" aria-controls="section-{{ id }}"
+                aria-selected="{{ 'true' if loop.first else 'false' }}" tabindex="{{ 0 if loop.first else -1 }}">{{ name }}</button>
+        {% endfor %}
+      </div>
+      <div class="admin-workspace">
+        <p id="load-status" class="hint" role="status">Загружаем настройки…</p>
+        <p id="admin-error" class="notice error" role="alert" hidden></p>
+        <form id="global-form" novalidate>
+          <fieldset id="global-fields" disabled>
+            <section id="section-appearance" role="tabpanel" aria-labelledby="tab-appearance" class="panel stack">
+              <h2>Оформление студии</h2>
+              <div class="settings-grid">
+                {{ setting('PROJECT_NAME', 'Название проекта') }}
+                {{ setting('THEME', 'Цветовая тема', choices=[('dark','Тёмная'),('light','Светлая'),('system','Как в системе')]) }}
+              </div>
+              {{ setting('PROJECT_CAPTION', 'Подпись проекта') }}
+              <label class="check-label"><input type="checkbox" id="hide-caption">Скрыть подпись</label>
+              <div class="setting" data-setting="PROJECT_LOGO">
+                <label for="PROJECT_LOGO">Логотип</label>
+                <input id="PROJECT_LOGO" type="file" accept="image/png,image/jpeg,image/webp" aria-describedby="logo-help">
+                <span class="hint" id="logo-help">PNG, JPEG или WebP, до 512 КиБ и 2048 пикселей по каждой стороне.</span>
+                <img id="logo-preview" alt="Предпросмотр логотипа" hidden>
+                {{ field_actions('PROJECT_LOGO') }}
+              </div>
+            </section>
+            <section id="section-connections" role="tabpanel" aria-labelledby="tab-connections" class="stack" hidden>
+              <div class="panel stack">
+                <h2>ACE-Step</h2>
+                <div class="settings-grid">
+                  {{ setting('ACE_API_URL', 'Адрес ACE-Step', 'url') }}
+                  {{ setting('ACE_API_KEY', 'Ключ API ACE-Step', 'password') }}
+                </div>
+              </div>
+              <div class="panel stack">
+                <h2>OpenRouter</h2>
+                {{ setting('OPENROUTER_API_KEY', 'Ключ API OpenRouter', 'password') }}
+                <div class="settings-grid">
+                  {{ setting('OPENROUTER_MODEL', 'Модель OpenRouter') }}
+                  {{ setting('OPENROUTER_REASONING_EFFORT', 'Глубина рассуждения', choices=[('none','none'),('minimal','minimal'),('low','low'),('medium','medium'),('high','high'),('xhigh','xhigh'),('max','max')]) }}
+                </div>
+              </div>
+              <div class="panel stack">
+                <h2>Сервер</h2>
+                <div class="settings-grid">
+                  {{ setting('FORWARDED_ALLOW_IPS', 'Доверенные адреса прокси') }}
+                  {{ setting('UVICORN_LOG_LEVEL', 'Уровень журналирования', choices=[('critical','critical'),('error','error'),('warning','warning'),('info','info'),('debug','debug'),('trace','trace')]) }}
+                </div>
+                <p class="hint">Каталог данных (DATA_DIR) и порт задаются при запуске контейнера.</p>
+              </div>
+            </section>
+            <section id="section-catalog" role="tabpanel" aria-labelledby="tab-catalog" class="stack" hidden>
+              <div class="panel stack" data-setting="REQUEST_EXAMPLES">
+                <h2>Подсказки для заявки</h2>
+                <label for="REQUEST_EXAMPLES">По одной подсказке в строке</label>
+                <textarea id="REQUEST_EXAMPLES" rows="6"></textarea>
+                {{ field_actions('REQUEST_EXAMPLES') }}
+              </div>
+              <div class="panel stack" data-setting="STYLE_CATALOG">
+                <h2>Жанры и поджанры</h2>
+                <fieldset id="style-editor" class="stack">
+                  <label for="catalog-mode">Набор стилей</label>
+                  <select id="catalog-mode"><option value="vocal">С вокалом</option><option value="instrumental">Без вокала</option></select>
+                  <div class="catalog-block stack">
+                    <div class="catalog-picker">
+                      <label><span id="catalog-group-label">Жанр</span><select id="catalog-group" aria-labelledby="catalog-group-label"></select></label>
+                      <button type="button" id="add-group">Добавить жанр</button>
+                    </div>
+                    <label>Название жанра<input id="group-name" type="text"></label>
+                    <button type="button" class="text-btn danger" id="remove-group">Убрать жанр</button>
+                  </div>
+                  <div class="catalog-block stack">
+                    <div class="catalog-picker">
+                      <label><span id="catalog-preset-label">Поджанр</span><select id="catalog-preset" aria-labelledby="catalog-preset-label"></select></label>
+                      <button type="button" id="add-preset">Добавить поджанр</button>
+                    </div>
+                    <label>Название поджанра<input id="preset-name" type="text"></label>
+                    <div class="settings-grid">
+                      <label>Темп, BPM<input type="number" id="preset-bpm" min="60" max="180" step="1"></label>
+                      <label><span id="preset-time-label">Размер</span><select id="preset-time" aria-labelledby="preset-time-label">
+                        {% for time, label in [('2','2/4'),('3','3/4'),('4','4/4'),('6','6/8')] %}<option value="{{ time }}">{{ label }}</option>{% endfor %}
+                      </select></label>
+                    </div>
+                    <label>Описание звучания для ACE-Step<textarea id="preset-prompt" rows="3" lang="en"></textarea></label>
+                    <button type="button" class="text-btn danger" id="remove-preset">Убрать поджанр</button>
+                  </div>
+                </fieldset>
+                {{ field_actions('STYLE_CATALOG') }}
+              </div>
+            </section>
+            <section id="section-users" role="tabpanel" aria-labelledby="tab-users" class="stack" hidden>
+              <div class="panel stack">
+                <h2>Главный администратор</h2>
+                <div class="settings-grid">
+                  {{ setting('ADMIN_USERNAME', 'Логин главного администратора') }}
+                  {{ setting('ADMIN_PASSWORD', 'Пароль главного администратора', 'password') }}
+                </div>
+              </div>
+              <div class="panel stack">
+                <div class="section-head"><h2>Пользователи студии</h2><button type="button" id="add-user">Создать пользователя</button></div>
+                <p class="hint">У каждого пользователя свой пульт, очередь и история.</p>
+                <ul id="account-list"></ul><p class="hint" id="accounts-status" role="status"></p>
+              </div>
+            </section>
+            <footer class="save-bar"><p class="hint" id="save-status" role="status"></p>
+              <button type="button" class="text-btn" id="discard-settings" hidden>Отменить изменения</button>
+              <button type="submit" class="primary" id="save-settings" disabled>Сохранить настройки</button>
+            </footer>
+          </fieldset>
+        </form>
+      </div>
+    </div>
+  </main>
+  <dialog id="account-dialog" aria-labelledby="account-dialog-title"><div class="dialog-body">
+    <div class="section-head"><h2 id="account-dialog-title"></h2><button type="button" id="close-account" class="close-btn" aria-label="Закрыть">×</button></div>
+    <form id="account-form" class="stack" novalidate>
+      <label id="account-name-field">Логин<input type="text" id="account-name" maxlength="80" autocomplete="off"></label>
+      <label>Новый пароль<input type="password" id="account-password" minlength="8" maxlength="1024" autocomplete="new-password" aria-describedby="password-help"></label>
+      <p class="hint" id="password-help">От 8 до 1024 символов.</p>
+      <p class="notice error" id="account-error" role="alert" hidden></p>
+      <div class="actions"><button type="submit" class="primary" id="save-account">Сохранить</button></div>
+    </form>
+  </div></dialog>
+  <dialog id="admin-confirm" aria-labelledby="admin-confirm-title" aria-describedby="admin-confirm-text"><div class="dialog-body">
+    <h2 id="admin-confirm-title"></h2><p id="admin-confirm-text" class="confirm-description"></p>
+    <div class="actions confirm-actions"><button type="button" id="confirm-no" autofocus>Отмена</button><button type="button" id="confirm-yes"></button></div>
+  </div></dialog>
+</body></html>

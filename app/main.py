@@ -10,9 +10,11 @@ import httpx
 from fastapi import FastAPI
 from fastapi.staticfiles import StaticFiles
 
+from app.admin_settings import router as admin_settings
 from app.config import Settings
 from app.health import Health, ServiceClient
 from app.logs import log_startup, log_task_failure
+from app.presentation import Presentation
 from app.queue import Queue
 from app.references import References
 from app.runtime_settings import RuntimeProxyHeaders, RuntimeSettings
@@ -37,6 +39,7 @@ def create_app(settings: Settings | None = None, *, transport=None, poll_interva
             state.health = health
             try:
                 state.store = Storage(config.data_dir, config.username, config.password)
+                state.presentation = Presentation(state.store)
                 state.refs = References(config.data_dir)
                 state.queue = Queue(config.data_dir, None, poll_interval=poll_interval, deadline=deadline,
                                     account_exists=state.store.account_exists)
@@ -53,6 +56,7 @@ def create_app(settings: Settings | None = None, *, transport=None, poll_interva
                 raise
             # A crash can occur after durable enqueue and before the consumed draft is removed.
             state.store.remove_consumed_drafts(state.queue.consumed_ids())
+
             def prune_references():
                 state.refs.prune_studios(state.store.all_draft_reference_ids())
 
@@ -87,6 +91,7 @@ def create_app(settings: Settings | None = None, *, transport=None, poll_interva
 
     app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
     app.mount("/static", StaticFiles(directory=Path(__file__).parent / "static"), name="static")
+    app.include_router(admin_settings)
     attach_routes(app)
     app.add_middleware(RuntimeProxyHeaders, state=app.state)
     return app

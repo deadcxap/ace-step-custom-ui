@@ -1,0 +1,63 @@
+"""Administrator-only preference endpoints. All changes in one form commit together."""
+
+import json
+
+from fastapi import APIRouter, HTTPException, Request
+
+from app.presentation import PRESENTATION_KEYS, validate_field
+from app.runtime_settings import RUNTIME_KEYS
+
+router = APIRouter()
+ADMIN_CREDENTIALS = {"ADMIN_USERNAME", "ADMIN_PASSWORD"}
+MAX_SETTINGS_BYTES = 3 * 1024 * 1024
+
+
+def snapshot(request):
+    state = request.app.state
+    presentation, values = state.presentation.read()
+    fields = {**state.runtime.snapshot(), **presentation}
+    with state.store.connect() as db:
+        admin = state.store.admin_overrides(db)
+    for key in ADMIN_CREDENTIALS:
+        fields[key] = {"source": "override" if key in admin else "external",
+                       "value": admin.get(key) if key == "ADMIN_USERNAME" else None}
+    return {"fields": fields, "catalog": {"examples": values["REQUEST_EXAMPLES"], "styles": values["STYLE_CATALOG"]}}
+
+
+@router.get("/api/admin/settings")
+async def get_settings(request: Request):
+    return snapshot(request)
+
+
+@router.patch("/api/admin/settings")
+async def patch_settings(request: Request):
+    if request.headers.get("content-type", "").partition(";")[0].strip().lower() != "application/json":
+        raise HTTPException(415, "Отправьте настройки в формате JSON.")
+    body = bytearray()
+    async for chunk in request.stream():
+        if len(body) + len(chunk) > MAX_SETTINGS_BYTES:
+            raise HTTPException(413, "Слишком большой объём настроек.")
+        body.extend(chunk)
+    try:
+        data = json.loads(body)
+    except (ValueError, RecursionError):
+        raise HTTPException(422, "Проверьте формат настроек.") from None
+    if not isinstance(data, dict) or set(data) != {"changes"} or not isinstance(data["changes"], dict):
+        raise HTTPException(422, "Проверьте формат изменений.")
+    changes = data["changes"]
+    if changes.keys() - (PRESENTATION_KEYS | ADMIN_CREDENTIALS | RUNTIME_KEYS):
+        raise HTTPException(422, "Неизвестная настройка.")
+    state = request.app.state
+    presentation = {k: validate_field(k, v) if v is not None else None
+                    for k, v in changes.items() if k in PRESENTATION_KEYS}
+    admin = {k: v for k, v in changes.items() if k in ADMIN_CREDENTIALS}
+    token = request.cookies.get("ace_session")
+
+    def persist(db):
+        state.store.require_admin_session(db, token)
+        if admin:
+            state.store.set_admin_overrides(db, admin, keep_token=token)
+        state.presentation.persist(db, presentation)
+
+    await state.runtime.update({k: v for k, v in changes.items() if k in RUNTIME_KEYS}, persist=persist)
+    return snapshot(request)
