@@ -5,7 +5,7 @@ from functools import reduce
 from pathlib import Path
 from typing import Literal
 from weakref import WeakValueDictionary
-from urllib.parse import urlsplit
+from urllib.parse import parse_qsl, urlsplit
 
 from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.exceptions import RequestValidationError
@@ -23,6 +23,7 @@ from app.usage import add_usage, empty_usage
 
 templates = Jinja2Templates(directory=Path(__file__).parent / "templates")
 COOKIE = "ace_session"
+MAX_LOGIN_BYTES = 8 * 1024
 logger = logging.getLogger("uvicorn.error.panel.drafts")
 
 
@@ -42,6 +43,32 @@ class DraftRegeneration(BaseModel):
 class PlaybackSettings(BaseModel):
     autoplay: bool
     sound: Literal["chime", "bell", "off"]
+
+
+async def read_login_credentials(request: Request) -> tuple[str, str]:
+    media_type = request.headers.get("content-type", "").partition(";")[0].strip().lower()
+    if media_type != "application/x-www-form-urlencoded":
+        raise HTTPException(415, "Для входа используйте форму логина и пароля.")
+
+    try:
+        declared_size = int(request.headers.get("content-length", "0"))
+    except ValueError:
+        raise HTTPException(400, "Некорректный размер формы входа.") from None
+    if declared_size < 0:
+        raise HTTPException(400, "Некорректный размер формы входа.")
+    if declared_size > MAX_LOGIN_BYTES:
+        raise HTTPException(413, "Форма входа слишком велика.")
+    body = bytearray()
+    async for chunk in request.stream():
+        if len(body) + len(chunk) > MAX_LOGIN_BYTES:
+            raise HTTPException(413, "Форма входа слишком велика.")
+        body.extend(chunk)
+
+    try:
+        fields = dict(parse_qsl(body.decode("utf-8"), strict_parsing=True, errors="strict", max_num_fields=2))
+        return fields["username"], fields["password"]
+    except (KeyError, ValueError):
+        raise HTTPException(422, "Заполните поля логина и пароля.") from None
 
 
 class TrackResponse(FileResponse):
@@ -104,7 +131,8 @@ def attach_routes(app: FastAPI):
         return templates.TemplateResponse(request=request, name="login.html", context={"error": None})
 
     @app.post("/login")
-    async def login(request: Request, username: str = Form(...), password: str = Form(...)):
+    async def login(request: Request):
+        username, password = await read_login_credentials(request)
         correct_name = secrets.compare_digest(username.encode(), state.config.username.encode())
         correct_password = secrets.compare_digest(password.encode(), state.config.password.encode())
         if not (correct_name and correct_password):
