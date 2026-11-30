@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "ace-step-custom-ui"
-version = "0.2.1"
+version = "1.0.0"
 description = "A streamer's control panel for song requests"
 requires-python = ">=3.12"
 dependencies = [
