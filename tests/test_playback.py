@@ -57,7 +57,7 @@ async def test_manual_playback_keeps_three_completions_in_order_across_mode_chan
     assert await page.evaluate("heard") == {"notes": [880], "tracks": []}
 
     upstream.held_tasks.remove(2)
-    await pw.expect(page.locator("#history-count")).to_have_text("2", timeout=10000)
+    await page.wait_for_function("heard.notes.length === 2", timeout=10000)
     await pw.expect(title).to_have_text("Первая")
     assert await page.evaluate("heard") == {"notes": [880, 880], "tracks": []}
 
@@ -66,7 +66,7 @@ async def test_manual_playback_keeps_three_completions_in_order_across_mode_chan
     await page.wait_for_function("document.querySelector('#player').currentTime > 0")
     await player.evaluate("p => p.pause()")
     upstream.held_tasks.remove(3)
-    await pw.expect(page.locator("#history-count")).to_have_text("3", timeout=10000)
+    await page.wait_for_function("heard.notes.length === 3", timeout=10000)
     await pw.expect(title).to_have_text("Первая")
     assert await player.evaluate("p => p.paused")
     assert await page.evaluate("heard") == {"notes": [880, 880, 880], "tracks": ["Первая"]}
@@ -198,6 +198,23 @@ async def test_history_distinguishes_free_tiny_and_unreported_costs(studio):
     await pw.expect(metrics.nth(2)).to_contain_text("Токены OpenRouter — нет данных · Стоимость — нет данных")
     await pw.expect(metrics.nth(1)).to_contain_text("Токены OpenRouter — 0 · Стоимость — 0,00")
     await pw.expect(metrics.nth(0)).to_contain_text("Стоимость — < 0,00000001")
+
+
+async def test_history_keeps_open_entry_and_focus_while_job_finishes(studio, upstream):
+    page = studio
+    upstream.held_tasks.add(1)
+    await submit_song(page, "Уже в истории", "[Verse]\nСтрока до подтверждения")
+    row = page.locator(".history-row").filter(has_text="Уже в истории")
+    await pw.expect(page.locator("#history-count")).to_have_text("1")
+    await pw.expect(row.get_by_role("button", name="Удалить")).to_have_count(0)
+    summary = row.locator("summary")
+    await summary.click()
+    await pw.expect(row.locator(".song-text").last).to_have_text("[Verse]\nСтрока до подтверждения")
+    upstream.held_tasks.remove(1)
+    await pw.expect(row.get_by_role("link", name="Скачать")).to_be_visible(timeout=10000)
+    await pw.expect(row.locator(".history-status")).to_have_text("Готово")
+    await pw.expect(summary).to_be_focused()
+    await pw.expect(row.locator("details")).to_have_attribute("open", "")
 
 
 async def test_player_keeps_lyrics_collapsed_across_songs(studio):

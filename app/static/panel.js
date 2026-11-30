@@ -286,7 +286,7 @@ el("remove-reference").addEventListener("click", () => { referenceId = null; ren
 
 function renderJobs() {
   const inQueue = state.jobs.filter(active);
-  const history = state.jobs.filter(job => !active(job)).reverse();
+  const history = [...state.jobs].reverse();
   el("queue-count").textContent = inQueue.length;
   el("history-count").textContent = history.length;
   el("clear-history").hidden = !history.some(job => job.deletable);
@@ -334,7 +334,8 @@ function songTime(seconds) {
 }
 
 function historyMetrics(job) {
-  const parts = ["Генерация " + songTime(job.elapsed_seconds)];
+  const parts = [];
+  if (!active(job)) parts.push("Генерация " + songTime(job.elapsed_seconds));
   if (job.status === "ready") parts.push("Трек " + songTime(job.duration_seconds));
   const tokens = job.usage?.total_tokens;
   const cost = job.usage?.cost_usd;
@@ -378,8 +379,11 @@ async function showHistoryDetail(job, content) {
     params.append(dom("dt", "", "Аудиореференс"), dom("dd", "", data.has_reference ? "Приложен" : "Нет"));
     content.replaceChildren(dom("h3", "", "Стиль и звучание"), dom("p", "song-text", fields.prompt), params,
                             dom("h3", "", "Текст для ACE-Step"), dom("div", "song-text", fields.lyrics));
-    const row = content.closest(".history-row");
-    row.querySelector(".history-metrics").textContent = historyMetrics({...job, ...data});
+    if (data.duration_seconds != null) {
+      const current = state.jobs.find(item => item.id === job.id);
+      if (current) content.closest(".history-row").querySelector(".history-metrics").textContent =
+        historyMetrics({...current, duration_seconds: data.duration_seconds});
+    }
   } catch {
     content.replaceChildren(dom("p", "meta", "Не удалось загрузить параметры."),
                             action("Повторить", "text-btn", () => showHistoryDetail(job, content)));
@@ -390,22 +394,19 @@ function createHistoryRow(job) {
   const row = dom("article", "history-row");
   row.dataset.id = job.id;
   const info = dom("div");
-  const timestamp = job.ready_at || job.created_at;
-  const date = new Date(timestamp * 1000).toLocaleString("ru", {day:"2-digit",month:"2-digit",year:"numeric",hour:"2-digit",minute:"2-digit"});
+  const date = new Date(job.created_at * 1000).toLocaleString("ru", {day:"2-digit",month:"2-digit",year:"numeric",hour:"2-digit",minute:"2-digit"});
   const metrics = dom("p", "meta history-metrics");
   metrics.title = "Время генерации считается от отправки в ACE-Step до сохранения MP3 или ошибки.";
-  info.append(dom("div", "item-title", job.request), dom("p", "meta", date + " · " + (job.status === "ready" ? "Готово" : "Ошибка")), metrics);
-  if (job.error) info.append(dom("p", "danger", job.error));
+  const status = dom("p", "meta", date + " · ");
+  status.append(dom("span", "history-status"));
+  info.append(dom("div", "item-title", job.request), status, dom("p", "danger history-error"), metrics);
   const actions = dom("div", "actions");
-  if (job.status === "ready") {
-    actions.append(action("Слушать", "", () => playJob(job)));
-    const download = dom("a", "button-link", "Скачать");
-    download.href = audioPath(job.id) + "?download=true";
-    actions.append(download);
-  }
-  if (job.deletable) actions.append(action("Удалить", "text-btn danger", async () => {
+  const listen = action("Слушать", "history-listen", () => playJob(job));
+  const download = dom("a", "button-link history-download", "Скачать");
+  download.href = audioPath(job.id) + "?download=true";
+  actions.append(listen, download, action("Удалить", "text-btn danger history-delete", async () => {
     await api(historyPath(job.id), "DELETE"); await refresh();
-  }, [job.status === "ready" ? "Удалить запись и аудиофайл?" : "Удалить запись из истории?", job.request, "Удалить"]));
+  }, ["Удалить запись из истории?", job.request, "Удалить"]));
   const details = dom("details", "history-details");
   const content = dom("div", "history-content");
   details.append(dom("summary", "", "Параметры ACE-Step"), content);
@@ -418,7 +419,7 @@ function renderHistory(history) {
   const list = el("history");
   const ids = new Set(history.map(job => job.id));
   for (const id of historyDetails.keys()) if (!ids.has(id)) historyDetails.delete(id);
-  if (!history.length) { updateRows("history", [], "Здесь сохраняются готовые треки и результаты заявок."); return; }
+  if (!history.length) { updateRows("history", [], "Здесь появятся подтверждённые заявки."); return; }
   const rows = new Map();
   for (const row of [...list.children]) {
     if (ids.has(row.dataset.id)) rows.set(row.dataset.id, row);
@@ -426,6 +427,17 @@ function renderHistory(history) {
   }
   history.forEach((job, index) => {
     const row = rows.get(job.id) || createHistoryRow(job);
+    const stage = job.stage || (job.status === "ready" ? "Готово" : job.status === "failed" ? "Ошибка" : "В очереди");
+    const label = active(job) && Number.isFinite(job.progress) ? Math.round(job.progress) + "% · " + stage : stage;
+    const status = row.querySelector(".history-status");
+    if (status.textContent !== label) status.textContent = label;
+    const error = row.querySelector(".history-error");
+    const reason = job.error && job.error !== stage ? job.error : "";
+    if (error.textContent !== reason) error.textContent = reason;
+    error.hidden = !reason;
+    row.querySelector(".history-listen").hidden = job.status !== "ready";
+    row.querySelector(".history-download").hidden = job.status !== "ready";
+    row.querySelector(".history-delete").hidden = !job.deletable;
     const metrics = row.querySelector(".history-metrics");
     const text = historyMetrics(job);
     if (metrics.textContent !== text) metrics.textContent = text;
