@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Container version="2">
+  <Name>ace-step-custom-ui</Name>
+  <Repository>ghcr.io/deadcxap/ace-step-custom-ui:latest</Repository>
+  <Network>bridge</Network>
+  <Privileged>false</Privileged>
+  <Overview>Панель заказов песен для эфира. Для генерации нужны удалённый сервер ACE-Step и доступ к OpenRouter.</Overview>
+  <Project>https://github.com/deadcxap/ace-step-custom-ui</Project>
+  <WebUI>http://[IP]:[PORT:8000]/</WebUI>
+  <Config Name="Порт панели" Target="8000" Default="8000" Mode="tcp" Description="Порт для доступа к панели." Type="Port" Display="always" Required="true" Mask="false">8000</Config>
+  <Config Name="Данные панели" Target="/data" Default="/mnt/user/appdata/ace-step-custom-ui/data" Mode="rw" Description="База данных, история треков и аудиореференсы." Type="Path" Display="always" Required="true" Mask="false">/mnt/user/appdata/ace-step-custom-ui/data</Config>
+  <Config Name="Адрес ACE-Step" Target="ACE_API_URL" Default="" Mode="" Description="Адрес сервера ACE-Step с портом, доступный из контейнера." Type="Variable" Display="always" Required="true" Mask="false"/>
+  <Config Name="Ключ API ACE-Step" Target="ACE_API_KEY" Default="" Mode="" Description="Ключ для доступа к серверу ACE-Step." Type="Variable" Display="always" Required="true" Mask="true"/>
+  <Config Name="Ключ API OpenRouter" Target="OPENROUTER_API_KEY" Default="" Mode="" Description="Ключ OpenRouter для подготовки черновиков." Type="Variable" Display="always" Required="true" Mask="true"/>
+  <Config Name="Модель OpenRouter" Target="OPENROUTER_MODEL" Default="" Mode="" Description="Идентификатор модели OpenRouter с поддержкой структурированных ответов." Type="Variable" Display="always" Required="true" Mask="false"/>
+  <Config Name="Глубина рассуждения OpenRouter" Target="OPENROUTER_REASONING_EFFORT" Default="low" Mode="" Description="Уровень рассуждения для подготовки черновика." Type="Variable" Display="always" Required="false" Mask="false">low</Config>
+  <Config Name="Логин администратора" Target="ADMIN_USERNAME" Default="" Mode="" Description="Имя для входа в панель." Type="Variable" Display="always" Required="true" Mask="false"/>
+  <Config Name="Пароль администратора" Target="ADMIN_PASSWORD" Default="" Mode="" Description="Пароль для входа в панель." Type="Variable" Display="always" Required="true" Mask="true"/>
+</Container>

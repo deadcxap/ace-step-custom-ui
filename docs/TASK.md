@@ -6,39 +6,57 @@ a request, the app turns it into a song and plays it. Generation runs on a
 remote ACE-Step server; the app is only the control panel.
 
 ## User flow (v1)
-1. The streamer logs in.
+1. The streamer logs in as the administrator configured through the container environment.
 2. She enters a request in free text, usually Russian, e.g.
    "тяжёлый металл про кота, который проспал работу, женский хриплый вокал".
 3. The backend sends it to an LLM on OpenRouter using the system prompt in
-   `docs/song_brief_prompt.md`. The reply is either the word `REJECT` or a
-   brief: `STYLE`, `BPM`, `DURATION`, `LYRICS`, `TIME`.
+   `docs/song_brief_prompt.md`. The reply is a structured JSON rejection or
+   song brief as specified below.
 4. The app shows the draft. She can edit any field, regenerate the draft, or
    discard it. Nothing is generated without her explicit approval: the lyrics
    will be sung on air.
 5. On approval the job goes into a queue and then to ACE-Step.
-6. The app shows queue position and status, then an audio player and a
-   download link. Finished tracks stay in a history list for the session.
+6. The app shows queue position, then a progress bar with both the percentage
+   and the current stage in Russian. When the file is ready, play the configured
+   notification sound once. The streamer starts playback manually by default.
+   The sound and automatic playback can be changed in settings.
+7. Keep the audio and history across logins and container restarts until the
+   streamer deletes an individual result or explicitly clears the entire history.
+   Clearing history removes the associated local files and preserves active orders.
 
-Optional in v1: a "voice/ыенду" selector that attaches a preset reference audio
-file (stored server-side) to the request. Test files are in `.refs/audio/`.
+In v1 the streamer can attach an audio reference to a draft. It can be a piece
+of music, an instrumental recording, or a voice. Follow the interaction in the
+ACE-Step audio editor: upload or select a saved reference, select the start and
+end on a waveform, preview the selection, and apply it. A selection can be saved
+as a named preset. Approval fixes the exact clip that the queue will submit.
+Test audio is in `.refs/audio/`.
 
 ## Not in v1, but plan for it
 Twitch integration: a channel points reward creates a request, and the queue
 is visible to viewers. Keep "where a request comes from" and "the queue"
-as separate modules so a Twitch source can be added without rewrites.
+as separate modules so a Twitch source can be added without rewrites. In v2 the
+settings page will also cover Twitch configuration and admin user management
+(create, delete, change password).
 
 ## Requirements
 - UI language: Russian. Simple controls; it is used during a live
   stream with one hand on other things.
 - Final deployment: one Docker container behind a reverse proxy (HTTPS and
-  the domain are handled outside the app).
+  the domain are handled outside the app). GitHub Actions builds and publishes
+  the image. Compose, the deployment docs and an optional Unraid XML template
+  use the same tagged GHCR image. Compose reads settings from `.env`. Unraid
+  exposes the same settings as editable container variables and masks both
+  API keys and the admin password in the form. The public deployment guide is for Docker.
 - `ACE_API_KEY` and `OPENROUTER_API_KEY` stay on the backend. The browser
   never talks to ACE-Step or OpenRouter directly; audio is proxied.
-- The OpenRouter model is set by `OPENROUTER_MODEL` in `.env`.
+- The OpenRouter model is set by the `OPENROUTER_MODEL` environment variable.
 - ACE-Step handles one job at a time: the app owns the queue and submits
   the next job only when the previous one has finished or failed.
-- Handle failures visibly: LLM error, `REJECT`, ACE-Step unreachable,
-  job failed, job timeout (treat more than 10 minutes as failed).
+- Handle LLM errors, rejected requests, an unreachable ACE-Step server, failed
+  jobs and timeouts visibly. The generation deadline is 180 seconds from submission.
+  Time waiting in the app queue does not count. On timeout, tell the streamer to
+  check ACE-Step. Keep the next job waiting until the previous job has ended
+  or the server is confirmed idle. Queued jobs can be withdrawn before submission.
 - Propose the stack and the file layout before writing code. Prefer the
   simplest option that meets the requirements.
 
@@ -70,13 +88,19 @@ Every field above matters:
   (2, 3, 4 or 6). If the field is missing, send "4".
 - `audio_duration` — keep within 60–90 seconds for tests.
 
-The response contains `data.task_id`.
+The response contains `data.task_id`, `data.status` and `data.queue_position`.
 
 `POST {ACE_API_URL}/query_result` with `{"task_id_list": ["<id>"]}`.
 Poll every 2–3 seconds. In `data[0]`: `status` is 0 (running), 1 (done),
-2 (failed); `progress_text` may hold progress. `result` is a JSON **string**
-that must be parsed again; it is a list whose items have `file`, `prompt`,
-`lyrics`, `metas`.
+2 (failed). Parse the JSON **string** in `result` on every poll. While running,
+its first list item can contain `stage` and fractional `progress`. Show the
+reported percentage alongside the translated stage. The labels observed during
+the manual check, in order, are «Подготавливаем музыкальные параметры»,
+«Создаём аудиокоды», «Генерируем музыку», «Декодируем аудио» and
+«Подготавливаем файл». Polls can skip short stages. When progress is absent,
+show activity and time since the last response. The outer `progress_text` can
+contain a process-wide log message. Completed items have `file`, `prompt`,
+`lyrics` and `metas`; show «Готово» when the file is available to the player.
 
 `file` is a relative URL such as `/v1/audio?path=D%3A%5C...mp3`. Download it
 with `GET {ACE_API_URL}{file}` and the same bearer header, then serve it to
@@ -86,19 +110,27 @@ Reference audio: send the same fields as `multipart/form-data` with the file
 in `reference_audio`.
 
 ## Open points to resolve
-- MP3 is saved at 128 kbps by default. Find the bitrate parameter in
-  `docs/ace-openapi.json` or the reference code (the original UI offers
-  320 kbps).
-- Verify the reference-audio upload with one manual request.
-- `docs/song_brief_prompt.md` is a starting point; adjust the parsing of the
-  LLM reply to be tolerant of minor format deviations.
+- The MP3 request above is the verified baseline (128 kbps, 48 kHz). The
+  standalone REST request supports `flac`, `wav`, `wav32`, `opus`, `aac` and
+  `mp3`. The Gradio bitrate control is absent from the standalone request
+  builder. Proposed delivery format: request FLAC and encode a fixed 320 kbps
+  MP3 from it in the app container. So far only the baseline MP3 has been
+  verified on the live server.
+- Verify reference-audio upload and the selected output format together in one
+  deliberate manual generation.
 
 ## Acceptance for v1
 - A Russian request produces an editable draft in under 15 seconds.
-- An approved draft produces a playable track; the UI shows progress.
+- An approved draft produces a playable track. The progress bar shows both
+  the reported percentage and the current stage in Russian.
 - Two requests approved back to back are generated one after another.
-- A `REJECT` reply and an unreachable ACE-Step server both show a clear
+- A rejection (`reject: true`) and an unreachable ACE-Step server both show a clear
   message and leave the app usable.
+- On a mock server, let an active job exceed 180 seconds. Check that the
+  streamer sees the timeout and the second job waits until ACE-Step is idle.
+- Trim a reference, preview it, and verify that the approved clip is sent.
+- Check persistent history, individual and bulk deletion, the ready sound
+  and manual/automatic playback.
 - Automated tests use mocks and never call the live APIs.
 
 ## Reference material in `.refs`
@@ -123,4 +155,4 @@ is invalid. If the configured model does not support structured outputs,
 report that clearly at startup instead of failing on the first request.
 
 Set reasoning effort to low via OpenRouter's `reasoning` parameter and make
-it configurable (`OPENROUTER_REASONING_EFFORT` in `.env`, default `low`).
+it configurable through `OPENROUTER_REASONING_EFFORT` (default `low`).

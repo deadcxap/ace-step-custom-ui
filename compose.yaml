@@ -1,0 +1,13 @@
+services:
+  panel:
+    image: ghcr.io/deadcxap/ace-step-custom-ui:latest
+    env_file:
+      - .env
+    ports:
+      - "8000:8000"
+    volumes:
+      - panel-data:/data
+    restart: unless-stopped
+
+volumes:
+  panel-data:
