@@ -52,15 +52,17 @@ def generation_payload(brief: dict) -> dict:
         raise ValueError("Проверьте поля черновика перед отправкой.") from None
     payload = {
         "prompt": approved.style,
-        "lyrics": approved.lyrics,
+        "lyrics": "[Instrumental]" if approved.instrumental else approved.lyrics,
         "bpm": approved.bpm,
-        "vocal_language": approved.language,
+        "vocal_language": "unknown" if approved.instrumental else approved.language,
         "time_signature": approved.time,
         "thinking": True,
         "use_cot_caption": False,
         "batch_size": 1,
         "audio_format": "flac",
     }
+    if approved.instrumental:
+        payload["use_cot_language"] = False
     if approved.duration is not None:
         payload["audio_duration"] = approved.duration
     return payload

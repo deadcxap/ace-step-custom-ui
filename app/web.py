@@ -11,10 +11,10 @@ from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
 from fastapi.templating import Jinja2Templates
-from pydantic import BaseModel
+from pydantic import BaseModel, StrictBool
 from starlette.types import Receive, Scope, Send
 
-from app.briefs import Brief
+from app.briefs import Brief, EditableBrief
 from app.clients.openrouter import OpenRouterError
 from app.sources.manual import ManualRequest
 from app.storage import SESSION_SECONDS
@@ -26,8 +26,16 @@ logger = logging.getLogger("uvicorn.error.panel.drafts")
 
 
 class DraftEdit(BaseModel):
-    brief: Brief
+    brief: EditableBrief
     reference_id: str | None = None
+
+
+class DraftApproval(DraftEdit):
+    brief: Brief
+
+
+class DraftRegeneration(BaseModel):
+    instrumental: StrictBool
 
 
 class PlaybackSettings(BaseModel):
@@ -122,12 +130,12 @@ def attach_routes(app: FastAPI):
     async def service_health():
         return state.health.snapshot()
 
-    async def generate(text, on_usage, draft_id=None):
+    async def generate(text, on_usage, draft_id=None, instrumental=None):
         operation = "Создание черновика" if draft_id is None else f"Пересоздание черновика {draft_id}"
         logger.info("%s через OpenRouter.", operation)
         try:
             await state.ensure_model()
-            return (await state.llm.generate(text, on_usage=on_usage)).model_dump()
+            return (await state.llm.generate(text, on_usage=on_usage, instrumental=instrumental)).model_dump()
         except OpenRouterError as exc:
             logger.warning("%s не удалось. %s", operation, exc)
             raise
@@ -156,10 +164,17 @@ def attach_routes(app: FastAPI):
         return draft
 
     @app.post("/api/drafts/{key}/regenerate")
-    async def regenerate(key: str):
+    async def regenerate(key: str, payload: DraftRegeneration | None = None):
         async with draft_locks.setdefault(key, asyncio.Lock()):
             draft = draft_or_404(key)
-            brief = await generate(draft["request"], lambda sample: state.store.add_usage(key, sample), draft["id"])
+            saved = draft["brief"]
+            instrumental = payload.instrumental if payload is not None else saved.get("instrumental", False)
+            brief = await generate(draft["request"], lambda sample: state.store.add_usage(key, sample),
+                                   key, instrumental=instrumental)
+            if brief["instrumental"]:
+                # Regenerate the arrangement while retaining words hidden by the editor.
+                brief["lyrics"] = saved["lyrics"]
+                brief["language"] = saved.get("language", brief["language"])
             updated = state.store.update_draft(key, brief, draft["reference_id"], draft["revision"])
             if updated is None:
                 logger.warning("Черновик %s успели изменить или закрыть во время пересоздания.", draft["id"])
@@ -176,14 +191,17 @@ def attach_routes(app: FastAPI):
         return draft
 
     @app.post("/api/drafts/{key}/approve")
-    async def approve(key: str, payload: DraftEdit):
+    async def approve(key: str, payload: DraftApproval):
         async with draft_locks.setdefault(key, asyncio.Lock()):
             draft = state.store.draft(key)
             if draft is None:
                 if any(job["id"] == key for job in state.queue.state()):
                     return {"ok": True, "id": key}
                 raise HTTPException(404, "Черновик уже закрыт.")
-            state.queue.enqueue(key, draft["request"], payload.brief.model_dump(),
+            approved = payload.brief.model_dump()
+            if approved["instrumental"]:
+                approved["lyrics"] = ""
+            state.queue.enqueue(key, draft["request"], approved,
                                 selected_reference(payload.reference_id), usage=draft["usage"])
             state.store.remove_draft(key)
             return {"ok": True, "id": key}

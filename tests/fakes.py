@@ -22,6 +22,7 @@ class FakeServices:
     def __init__(self):
         self.supported = True
         self.reject = False
+        self.instrumental = False
         self.drafts = 0
         self.submissions = []
         self.held_tasks: set[int] = set()
@@ -40,13 +41,21 @@ class FakeServices:
             return httpx.Response(200, json={"data": {"endpoints": [{"supported_parameters": params}]}})
         if path == "/api/v1/chat/completions":
             self.drafts += 1
+            instructions = json.loads(request.content)["messages"][0]["content"]
+            instrumental = self.instrumental
+            if "the streamer selected instrumental=true" in instructions:
+                instrumental = True
+            elif "the streamer selected instrumental=false" in instructions:
+                instrumental = False
             verse = "[Verse]\nКот проспал, трамвай ушёл\nОн пешком на смену шёл"
             chorus = "[Chorus]\nЛапы в руки, хвост трубой\nКот спешит на выходной"
             reply = {
                 "reject": self.reject,
-                "style": "groove metal, downtuned guitar, pounding drums, raspy female vocals, raw production",
+                "instrumental": instrumental,
+                "style": ("Detroit techno, sequenced bass, metallic ride, filtered synth motif, instrumental"
+                          if instrumental else "groove metal, downtuned guitar, pounding drums, raspy female vocals, raw production"),
                 "bpm": 115, "time": "4", "duration": None,
-                "lyrics": "\n\n".join([verse, chorus, verse, chorus]),
+                "lyrics": "" if instrumental else "\n\n".join([verse, chorus, verse, chorus]),
             }
             return httpx.Response(200, json={
                 "choices": [{"message": {"content": json.dumps(reply)}}],

@@ -16,7 +16,8 @@ BRIEF = {"style": "groove metal", "lyrics": "[Verse]\nПесня кота", "bpm
 
 @pytest.mark.parametrize("with_reference", [False, True])
 @pytest.mark.parametrize("duration", [None, 60, 240])
-async def test_verified_request_fields_and_preset_upload(tmp_path, with_reference, duration):
+@pytest.mark.parametrize("instrumental", [False, True])
+async def test_verified_request_fields_and_preset_upload(tmp_path, with_reference, duration, instrumental):
     def server(req):
         assert req.url.path == "/release_task" and req.method == "POST"
         assert req.headers["authorization"] == "Bearer example"
@@ -25,6 +26,8 @@ async def test_verified_request_fields_and_preset_upload(tmp_path, with_referenc
             "vocal_language": "ru", "time_signature": "4",
             "thinking": True, "use_cot_caption": False, "batch_size": 1, "audio_format": "flac",
         }
+        if instrumental:
+            expected.update(lyrics="[Instrumental]", vocal_language="unknown", use_cot_language=False)
         if duration is not None:
             expected["audio_duration"] = duration
         if with_reference:
@@ -48,6 +51,9 @@ async def test_verified_request_fields_and_preset_upload(tmp_path, with_referenc
     async with httpx.AsyncClient(transport=httpx.MockTransport(server)) as http:
         client = AceStep(http, "http://ace.test/", "example")
         brief = {**BRIEF, "duration": duration}
+        if instrumental:
+            # The editor retains hidden words and their language while this mode is selected.
+            brief.update(instrumental=True, language="ru")
         assert await client.submit(brief, clip if with_reference else None) == "123"
 
 

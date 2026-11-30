@@ -21,13 +21,17 @@ class RequestedDurationError(OpenRouterError):
     """The listener's explicit track length falls outside the generator's range."""
 
 
-def _parse_reply(body) -> Brief | None:
+def _parse_reply(body, instrumental: bool | None) -> Brief | None:
     choice = body["choices"][0]
     if choice.get("finish_reason") == "content_filter" or choice["message"].get("refusal"):
         return None
     reply = ModelReply.model_validate_json(choice["message"]["content"])
     if reply.reject:
         return None
+    if instrumental is not None and reply.instrumental != instrumental:
+        raise ValueError("The generated brief uses the wrong vocal mode.")
+    if reply.instrumental and reply.lyrics != "":
+        raise ValueError("Instrumental drafts must have empty lyrics.")
     if reply.duration is not None and not MIN_DURATION <= reply.duration <= MAX_DURATION:
         raise RequestedDurationError(
             f"В заявке указана длительность {reply.duration} с. Укажите от {MIN_DURATION} до "
@@ -64,8 +68,14 @@ class OpenRouter:
         if not supported:
             raise OpenRouterError("У модели OpenRouter нет провайдера с поддержкой структурированных ответов.")
 
-    async def generate(self, request: str, *, on_usage: Callable[[Usage], None] | None = None) -> Brief:
-        messages = [{"role": "system", "content": self.prompt}, {"role": "user", "content": request}]
+    async def generate(self, request: str, *, on_usage: Callable[[Usage], None] | None = None,
+                       instrumental: bool | None = None) -> Brief:
+        prompt = self.prompt
+        if instrumental is not None:
+            mode = "true" if instrumental else "false"
+            prompt += (f"\nFor this regeneration the streamer selected instrumental={mode}. "
+                       "Use that mode for an accepted brief, even if the original request suggests another.")
+        messages = [{"role": "system", "content": prompt}, {"role": "user", "content": request}]
         body = {
             "model": self.model,
             "messages": messages,
@@ -97,13 +107,13 @@ class OpenRouter:
             if not response.is_success:
                 raise OpenRouterError(f"Ошибка OpenRouter (HTTP {response.status_code}). Проверьте ключ, модель и баланс.")
             try:
-                brief = _parse_reply(reply)
+                brief = _parse_reply(reply, instrumental)
             except RequestedDurationError:
                 raise
             except (ValueError, TypeError, KeyError, IndexError, AttributeError):
                 messages[0] = {
                     "role": "system",
-                    "content": self.prompt + "\nReturn valid JSON with every required field and the specified value ranges.",
+                    "content": prompt + "\nReturn valid JSON with every required field, the requested mode, and the specified value ranges.",
                 }
                 continue
             if brief is None:

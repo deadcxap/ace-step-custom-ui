@@ -11,7 +11,8 @@ from app.storage import Storage
 from app.usage import add_usage, empty_usage
 
 
-SONG = {"style": "swing jazz", "lyrics": "[Verse]\nКот", "bpm": 110, "time": "4", "duration": 90}
+SONG = {"style": "swing jazz", "lyrics": "[Verse]\nКот", "bpm": 110, "time": "4", "duration": 90,
+        "instrumental": False}
 
 
 def completion(content):
@@ -148,11 +149,33 @@ async def test_missing_meter_uses_common_time_without_retrying():
     assert len(requests) == 1
 
 
+@pytest.mark.parametrize("instrumental", [True, False])
+async def test_regeneration_retries_wrong_mode_with_the_same_manual_choice(instrumental):
+    prompts = []
+
+    def send(request):
+        prompts.append(json.loads(request.content)["messages"][0]["content"])
+        selected = instrumental if len(prompts) == 2 else not instrumental
+        lyrics = "" if selected else SONG["lyrics"]
+        return completion({**SONG, "reject": False, "instrumental": selected, "lyrics": lyrics})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(send)) as http:
+        result = await OpenRouter(http, "example/singer", "test", "low").generate(
+            "Музыка для эфира", instrumental=instrumental)
+    assert result.instrumental is instrumental
+    assert result.lyrics == ("" if instrumental else SONG["lyrics"])
+    assert len(prompts) == 2
+    assert all(f"the streamer selected instrumental={str(instrumental).lower()}" in text for text in prompts)
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("reply", "expected", "count"),
     [
         ({**SONG, "lyrics": "", "reject": False}, "дважды", 2),
+        ({**SONG, "lyrics": "[Instrumental]", "reject": False}, "дважды", 2),
+        ({**SONG, "instrumental": True, "reject": False}, "дважды", 2),
+        ({**{k: v for k, v in SONG.items() if k != "instrumental"}, "reject": False}, "дважды", 2),
         ({**SONG, "time": "7", "reject": False}, "дважды", 2),
         ({**SONG, "duration": 9, "reject": False}, "9 с. Укажите от 10 до 600", 1),
         ({**SONG, "duration": 720, "reject": False}, "720 с. Укажите от 10 до 600", 1),

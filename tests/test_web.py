@@ -83,6 +83,32 @@ def test_corrupt_database_is_preserved_and_reported_as_corrupt(tmp_path):
     assert database.read_bytes() == contents
 
 
+def test_instrumental_drafts_preserve_hidden_words_and_respect_regeneration_mode(tmp_path):
+    upstream = FakeServices()
+    upstream.instrumental = True
+    with panel(tmp_path, upstream) as client:
+        login(client)
+        song = draft(client, "Техно без слов")
+        route = "/api/drafts/" + song["id"]
+        assert song["brief"]["instrumental"] and song["brief"]["lyrics"] == ""
+        vocal = {**song["brief"], "instrumental": False}
+        assert client.put(route, json={"brief": vocal}).is_success
+        assert client.post(route + "/approve", json={"brief": vocal}).status_code == 422
+        regen = client.post(route + "/regenerate", json={"instrumental": False}).json()["brief"]
+        assert not regen["instrumental"] and regen["lyrics"]
+        hidden = {**regen, "instrumental": True, "lyrics": "My handwritten verse", "language": "en"}
+        assert client.put(route, json={"brief": hidden}).is_success
+
+    with panel(tmp_path, upstream) as client:
+        login(client)
+        assert client.get("/api/state").json()["drafts"][0]["brief"] == hidden
+        # Existing clients send an empty POST and inherit the saved mode.
+        regenerated = client.post(route + "/regenerate").json()["brief"]
+        assert regenerated["instrumental"]
+        assert (regenerated["lyrics"], regenerated["language"]) == (hidden["lyrics"], "en")
+        assert not upstream.submissions
+
+
 def test_model_recovery_draft_lifecycle_and_access(tmp_path, caplog, monkeypatch):
     log = logging.getLogger("uvicorn.error.panel.drafts")
     monkeypatch.setattr(log, "handlers", [caplog.handler])
