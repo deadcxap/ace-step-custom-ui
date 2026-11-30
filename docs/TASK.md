@@ -26,8 +26,13 @@ remote ACE-Step server; the app is only the control panel.
 
 In v1 the streamer can attach an audio reference to a draft. It can be a piece
 of music, an instrumental recording, or a voice. Follow the interaction in the
-ACE-Step audio editor: upload or select a saved reference, select the start and
-end on a waveform, preview the selection, and apply it. A selection can be saved
+ACE-Step audio editor: drop a file anywhere in the open editor, choose a file,
+or select a saved reference. Show start, end, and selection duration to tenths of a
+second. Use play/stop icons for preview and a green reference button on the draft
+when a clip is attached.
+Drag the boundaries to trim and click or tap the waveform to audition from that
+point. Show the playhead during playback. Recommend a 10–30 s excerpt and ask
+for separate confirmation when the selection exceeds 30 s. A selection can be saved
 as a named preset. Approval fixes the exact clip that the queue will submit.
 Test audio is in `.refs/audio/`.
 

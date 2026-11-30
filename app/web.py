@@ -182,8 +182,9 @@ def attach_routes(app: FastAPI):
 
     @app.post("/api/references", status_code=201)
     async def save_reference(start: float = Form(...), end: float = Form(...), name: str | None = Form(None),
-                             file: UploadFile | None = File(None), source_id: str | None = Form(None)):
-        return await state.refs.save(file, source_id, start, end, name)
+                             file: UploadFile | None = File(None), source_id: str | None = Form(None),
+                             long_confirmed: bool = Form(False)):
+        return await state.refs.save(file, source_id, start, end, name, long_confirmed)
 
     @app.get("/api/references/{key}/audio")
     async def preview_reference(key: str):

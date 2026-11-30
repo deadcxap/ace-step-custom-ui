@@ -13,6 +13,7 @@ from starlette.datastructures import UploadFile
 
 MAX_BYTES = 64 * 1024 * 1024
 MAX_SECONDS = 180
+RECOMMENDED_MAX_SECONDS = 30
 CLIP_ID = re.compile(r"[0-9a-f]{32}")
 
 
@@ -45,14 +46,17 @@ class References:
         start: float,
         end: float,
         name: str | None,
+        long_confirmed: bool = False,
     ) -> dict:
         if (file is None) == (source_id is None):
             raise ValueError("Выберите один аудиофайл или сохранённый фрагмент.")
         if not math.isfinite(start) or not math.isfinite(end) or not 0 <= start < end:
             raise ValueError("Проверьте начало и конец выделенного фрагмента.")
         length = end - start
-        if length > MAX_SECONDS:
+        if length > MAX_SECONDS + 1e-9:
             raise ValueError("Длительность аудиореференса — до 180 секунд.")
+        if length > RECOMMENDED_MAX_SECONDS + 1e-9 and not long_confirmed:
+            raise ValueError("Подтвердите использование фрагмента длиннее 30 секунд.")
         name = (name or "").strip() or None
         if name and len(name) > 80:
             raise ValueError("Сократите название пресета до 80 символов.")
@@ -75,6 +79,14 @@ class References:
                     source = self.path(source_id)
                     if source is None:
                         raise ValueError("Аудиореференс не найден.")
+                    if start == 0 and not name:
+                        with wave.open(str(source), "rb") as wav:
+                            seconds = wav.getnframes() / wav.getframerate()
+                        # Browser resampling can shift the decoded endpoint by a few samples.
+                        if abs(seconds - end) < 0.001 and (seconds <= RECOMMENDED_MAX_SECONDS or long_confirmed):
+                            saved_name = source.parent / "name.txt"
+                            return {"id": source_id,
+                                    "name": saved_name.read_text(encoding="utf-8") if saved_name.exists() else None}
                 clip_id = uuid4().hex
                 prepared = work / clip_id
                 prepared.mkdir()

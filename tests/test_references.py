@@ -46,7 +46,31 @@ async def test_reject_bad_reference_before_decoding(tmp_path):
         await refs.save(None, "../.env", 0, 1, None)
     with pytest.raises(ValueError, match="конец"):
         await refs.save(audio_fixture(), None, 2, 1, None)
+    # Exactly 180 seconds at tenth-second offsets must pass the maximum-length check.
+    with pytest.raises(ValueError, match="Подтвердите"):
+        await refs.save(audio_fixture(), None, 76.1, 256.1, None)
+    with pytest.raises(ValueError, match="до 180 секунд"):
+        await refs.save(audio_fixture(), None, 76.1, 256.2, None, long_confirmed=True)
     oversized = UploadFile(io.BytesIO(), size=MAX_BYTES + 1)
     with pytest.raises(ValueError, match="64 МБ"):
         await refs.save(oversized, None, 0, 1, None)
     assert not list(refs.directory.iterdir())
+
+
+@pytest.mark.asyncio
+@pytest.mark.skipif(not shutil.which("ffmpeg"), reason="FFmpeg is required for the crop integration test")
+async def test_consent_applies_to_selected_length_and_saved_presets(tmp_path):
+    refs = References(tmp_path)
+    data = io.BytesIO()
+    with wave.open(data, "wb") as audio:
+        audio.setparams((1, 2, 8000, 0, "NONE", ""))
+        audio.writeframes(bytes(32 * 8000 * 2))
+    data.seek(0)
+    named = await refs.save(UploadFile(data, filename="long.wav"), None, 0, 32, "Ритм", long_confirmed=True)
+    for end in (30.001, 32):
+        with pytest.raises(ValueError, match="Подтвердите"):
+            await refs.save(None, named["id"], 0, end, None)
+    assert await refs.save(None, named["id"], 0, 32 - 1 / 44100, None, long_confirmed=True) == named
+    assert len(list(refs.directory.iterdir())) == 1
+    shorter = await refs.save(None, named["id"], 2, 32, None)
+    assert shorter["id"] != named["id"]

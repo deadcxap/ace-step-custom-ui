@@ -42,7 +42,7 @@
               <label>Язык вокала<select id="brief-language"><option value="ru">Русский</option><option value="en">Английский</option></select></label>
             </div>
             <label>Текст песни<textarea id="brief-lyrics" rows="9" maxlength="20000" required></textarea></label>
-            <div class="reference-row"><button type="button" id="open-reference">Аудиореференс</button><span class="hint" id="ref-label"></span><button type="button" id="remove-reference" class="text-btn" hidden>Убрать</button></div>
+            <div class="reference-row"><button type="button" id="open-reference" aria-haspopup="dialog" aria-controls="reference-dialog">Аудиореференс</button><span class="hint" id="ref-label" hidden></span><button type="button" id="remove-reference" class="text-btn" hidden>Убрать</button></div>
             <div class="actions"><button class="primary" id="approve-draft" type="submit">Подтвердить и в очередь</button>
               <button type="button" id="regen-draft">Пересоздать</button><button type="button" id="discard-draft" class="text-btn">Отбросить</button></div>
           </fieldset></form>
@@ -71,19 +71,29 @@
       <div class="actions"><button class="primary" type="submit">Сохранить</button></div>
     </form>
   </div></dialog>
-  <dialog id="reference-dialog"><div class="dialog-body">
-    <div class="section-head"><h2>Аудиореференс</h2><button type="button" class="close-btn" data-close="reference-dialog" aria-label="Закрыть">×</button></div>
+  <dialog id="reference-dialog" aria-labelledby="reference-title"><div class="dialog-body">
+    <div class="section-head"><h2 id="reference-title">Аудиореференс</h2><button type="button" class="close-btn" data-close="reference-dialog" aria-label="Закрыть">×</button></div>
     <form id="reference-form" class="stack">
-      <div class="ref-sources"><label>Загрузить аудио<input type="file" id="ref-file" accept="audio/*,.flac,.ogg,.wav,.mp3,.m4a,.opus"></label>
+      <div class="ref-sources"><label>Аудиофайл<input type="file" id="ref-file" accept="audio/*,.flac,.ogg,.wav,.mp3,.m4a,.opus"></label>
       <label>Сохранённый пресет<select id="ref-presets"><option value="">Выберите пресет</option></select></label></div>
-      <p class="hint" id="ref-status" role="status">Выберите запись, затем выделите нужный фрагмент.</p>
+      <p class="hint">Перетащите аудиофайл в любую часть окна. Рекомендуемая длина отрывка — <strong>10–30 секунд</strong>.</p>
+      <p class="hint" id="ref-status" role="status"></p>
       <fieldset id="trim-fields" class="stack" disabled>
-        <canvas id="waveform" width="700" height="110" aria-label="Волновая форма. Границы фрагмента можно изменить в полях ниже."></canvas>
-        <div class="trim-row"><label>Начало, с<input type="number" id="clip-start" min="0" step="any" required></label>
-          <label>Конец, с<input type="number" id="clip-end" min="0" step="any" required></label>
-          <button type="button" id="preview-ref">Прослушать</button></div>
+        <div class="wave-editor"><div class="wave-stage">
+          <canvas id="waveform" width="700" height="110" role="slider" tabindex="0" aria-label="Позиция прослушивания" aria-describedby="wave-help" aria-valuemin="0" aria-valuemax="0" aria-valuenow="0"></canvas>
+          <span id="ref-playhead" hidden aria-hidden="true"></span>
+        </div>
+        <div class="wave-info"><p class="hint" id="wave-help">Нажмите на дорожку, чтобы слушать с этого места. Потяните за края, чтобы выбрать фрагмент.</p><span id="ref-time" aria-hidden="true"></span></div></div>
+        <div class="trim-row"><label>Начало, с<input type="text" id="clip-start" inputmode="decimal" autocomplete="off" required></label>
+          <label>Конец, с<input type="text" id="clip-end" inputmode="decimal" autocomplete="off" required></label>
+          <label>Длительность, с<output id="clip-duration" for="clip-start clip-end">—</output></label>
+          <div class="ref-transport" role="group" aria-label="Прослушивание">
+            <button type="button" id="preview-ref" aria-label="Воспроизвести выделенный фрагмент"><span class="play-icon" aria-hidden="true"></span></button>
+            <button type="button" id="stop-ref" aria-label="Остановить прослушивание" disabled><span class="stop-icon" aria-hidden="true"></span></button>
+          </div></div>
         <label>Имя пресета <span class="hint">по желанию</span><input type="text" id="preset-name" maxlength="80" placeholder="Для повторного использования"></label>
-        <button type="submit" class="primary">Применить фрагмент</button>
+        <label class="check-label ref-consent" id="ref-consent-row" hidden><input type="checkbox" id="ref-consent">Согласен использовать фрагмент длиннее 30 секунд</label>
+        <button type="submit" class="primary" id="apply-reference">Применить фрагмент</button>
       </fieldset>
       <p id="ref-error" class="notice error" role="alert" hidden></p>
     </form>

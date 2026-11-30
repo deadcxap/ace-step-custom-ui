@@ -97,7 +97,10 @@ function renderDraftList() {
 }
 function renderRefLabel() {
   const preset = state.presets.find(item => item.id === referenceId);
-  el("ref-label").textContent = referenceId ? (preset?.name || "Фрагмент прикреплён") : "Без референса";
+  el("open-reference").dataset.selected = String(Boolean(referenceId));
+  el("open-reference").setAttribute("aria-label", referenceId ? "Аудиореференс выбран. Изменить" : "Аудиореференс");
+  el("ref-label").textContent = preset?.name || "";
+  el("ref-label").hidden = !preset?.name;
   el("remove-reference").hidden = !referenceId;
 }
 const briefFields = ["style", "bpm", "time", "duration", "lyrics", "language"];
@@ -132,20 +135,29 @@ function markChanged() {
   clearTimeout(saveTimer);
   saveTimer = setTimeout(() => { persistDraft().catch(error => report(error)); }, 550);
 }
-function persistDraft() {
+function persistDraft(nextReferenceId) {
   clearTimeout(saveTimer);
   const id = selectedDraft;
-  if (!id || !readCache("studio.edit." + id) && el("save-status").textContent !== "Есть изменения") return draftWrite;
-  if (!el("brief-form").checkValidity()) return draftWrite;
-  const payload = draftPayload();
-  const signature = JSON.stringify(payload);
+  const attaching = nextReferenceId !== undefined;
+  if (!id || !attaching && !readCache("studio.edit." + id) && el("save-status").textContent !== "Есть изменения") return draftWrite;
+  const valid = el("brief-form").checkValidity();
+  if (!valid && !attaching) return draftWrite;
+  const local = draftPayload();
+  const signature = JSON.stringify(local);
   const task = draftWrite.then(async () => {
+    // An unfinished brief stays editable locally while its reference is attached.
+    const brief = valid ? local.brief : state.drafts.find(item => item.id === id)?.brief;
+    const payload = {brief, reference_id: attaching ? nextReferenceId : local.reference_id};
     await api(draftPath(id), "PUT", payload);
+    stateVersion++;
     const original = state.drafts.find(item => item.id === id);
     if (original) Object.assign(original, payload);
     const latest = readCache("studio.edit." + id);
-    if (latest && JSON.stringify(latest) === signature) cache("studio.edit." + id, null);
-    if (selectedDraft === id && JSON.stringify(draftPayload()) === signature) el("save-status").textContent = "Сохранено";
+    if (valid && latest && JSON.stringify(latest) === signature) cache("studio.edit." + id, null);
+    else if (attaching && latest) cache("studio.edit." + id, {...latest, reference_id: nextReferenceId});
+    if (selectedDraft !== id) return;
+    if (valid && JSON.stringify(draftPayload()) === signature) el("save-status").textContent = "Сохранено";
+    if (attaching) { referenceId = nextReferenceId; renderRefLabel(); }
   });
   draftWrite = task.catch(() => {});
   return task;
@@ -513,6 +525,7 @@ async function poll() {
 }
 
 const maxClipLength = 180;
+const recommendedClipLength = 30;
 let referenceSource = null;
 let referenceBuffer = null;
 let waveformPeaks = [];
@@ -521,23 +534,98 @@ let startSeconds = 0;
 let endSeconds = 0;
 let pointerSelection = null;
 let previewSource = null;
+let previewVersion = 0;
+let previewFrame = null;
+let playheadSeconds = 0;
 let savingReference = false;
 let referenceLoading = null;
+let preparedReference = null;
 
 function stopPreview() {
+  previewVersion++;
+  cancelAnimationFrame(previewFrame);
   if (previewSource) {
     previewSource.onended = null;
     try { previewSource.stop(); } catch { /* Playback has already ended. */ }
     previewSource.disconnect();
     previewSource = null;
   }
-  el("preview-ref").textContent = "Прослушать";
+  el("stop-ref").disabled = true;
 }
-function showBounds() {
-  el("clip-start").value = Number(startSeconds.toFixed(3));
-  el("clip-end").value = Number(endSeconds.toFixed(3));
+function secondsLabel(seconds) {
+  const tenths = Math.round(seconds * 10);
+  return Math.floor(tenths / 600) + ":" + String(Math.floor(tenths / 10) % 60).padStart(2, "0") + "," + tenths % 10;
+}
+function setPlayhead(seconds) {
+  playheadSeconds = seconds;
+  const duration = referenceBuffer?.duration;
+  const marker = el("ref-playhead");
+  marker.hidden = !duration;
+  if (!duration) {
+    el("ref-time").textContent = "";
+    el("waveform").setAttribute("aria-valuemax", "0");
+    el("waveform").setAttribute("aria-valuenow", "0");
+    el("waveform").removeAttribute("aria-valuetext");
+    return;
+  }
+  marker.style.left = Math.min(100, 100 * seconds / duration) + "%";
+  const label = secondsLabel(seconds) + " / " + secondsLabel(duration);
+  if (label !== el("ref-time").textContent) {
+    el("ref-time").textContent = label;
+    el("waveform").setAttribute("aria-valuenow", seconds.toFixed(1));
+    el("waveform").setAttribute("aria-valuetext", label);
+  }
+}
+async function playFrom(from, until) {
+  stopPreview();
+  const version = previewVersion;
+  setPlayhead(from);
+  if (!referenceBuffer || until <= from) return;
+  try {
+    const ctx = audioEngine();
+    await ctx.resume();
+    if (version !== previewVersion) return;
+    const node = ctx.createBufferSource();
+    previewSource = node;
+    node.buffer = referenceBuffer;
+    node.connect(ctx.destination);
+    const when = ctx.currentTime;
+    function advance() {
+      setPlayhead(Math.min(until, from + ctx.currentTime - when));
+      previewFrame = requestAnimationFrame(advance);
+    }
+    node.onended = () => { stopPreview(); setPlayhead(until); };
+    node.start(when, from, until - from);
+    el("stop-ref").disabled = false;
+    advance();
+  } catch (error) {
+    if (version === previewVersion) { stopPreview(); report(error, "ref-error"); }
+  }
+}
+function updateConsent() {
+  const long = endSeconds - startSeconds > recommendedClipLength + 1e-9;
+  el("ref-consent-row").hidden = !long;
+  el("apply-reference").disabled = long && !el("ref-consent").checked;
+}
+const roundSeconds = seconds => Math.round(seconds * 10) / 10;
+const formatSeconds = seconds => roundSeconds(seconds).toFixed(1).replace(".", ",");
+function maxSelectionEnd() {
+  const duration = referenceBuffer.duration;
+  return Math.min(duration, roundSeconds(duration) || duration);
+}
+function selectBounds(start, end, writeInputs) {
+  if (start !== startSeconds || end !== endSeconds) el("ref-consent").checked = false;
+  startSeconds = start;
+  endSeconds = end;
+  if (writeInputs) {
+    el("clip-start").value = formatSeconds(start);
+    el("clip-end").value = formatSeconds(end);
+  }
+  el("clip-duration").value = formatSeconds(end - start);
+  updateConsent();
   drawWave();
 }
+el("ref-consent").addEventListener("change", updateConsent);
 function drawWave() {
   const canvas = el("waveform");
   if (!canvas.clientWidth) return;
@@ -574,17 +662,24 @@ function prepareWave(buffer) {
 }
 function resetReference() {
   sourceRevision++;
+  preparedReference = null;
   referenceLoading?.abort();
   referenceLoading = null;
   referenceSource = null; referenceBuffer = null; waveformPeaks = [];
-  stopPreview(); startSeconds = 0; endSeconds = 0;
+  stopPreview(); setPlayhead(0);
+  pointerSelection = null;
+  startSeconds = 0; endSeconds = 0;
+  el("ref-consent").checked = false; updateConsent();
+  el("reference-dialog").classList.remove("drag-over");
   el("trim-fields").disabled = true;
   el("clip-start").value = ""; el("clip-end").value = "";
-  el("ref-status").textContent = "Выберите запись, затем выделите нужный фрагмент.";
+  el("clip-duration").value = "—";
+  el("ref-status").textContent = "";
   message("ref-error"); drawWave();
 }
 async function loadReference(source) {
   resetReference();
+  referenceSource = source;
   if (!source) return;
   const revision = sourceRevision;
   try {
@@ -603,14 +698,13 @@ async function loadReference(source) {
     const buffer = await audioEngine().decodeAudioData(bytes);
     if (revision !== sourceRevision) return;
     if (!(buffer.duration > 0)) throw new Error("Файл не содержит аудиозапись.");
-    referenceSource = source; referenceBuffer = buffer;
+    referenceBuffer = buffer;
     waveformPeaks = prepareWave(buffer);
-    endSeconds = Math.min(buffer.duration, maxClipLength);
-    const displayedLimit = Math.ceil(buffer.duration * 1000) / 1000;
-    for (const id of ["clip-start","clip-end"]) el(id).max = displayedLimit;
     el("trim-fields").disabled = false;
-    el("ref-status").textContent = (source.file?.name || source.name || "Фрагмент") + " · " + buffer.duration.toFixed(1) + " с. Выберите до 180 с.";
-    showBounds();
+    el("ref-status").textContent = (source.file?.name || source.name || "Фрагмент") + " · " + formatSeconds(buffer.duration) + " с. Выберите до 180 с.";
+    el("waveform").setAttribute("aria-valuemax", buffer.duration.toFixed(1));
+    selectBounds(0, Math.min(maxSelectionEnd(), maxClipLength), true);
+    setPlayhead(0);
   } catch (error) {
     if (revision !== sourceRevision) return;
     el("ref-status").textContent = "";
@@ -618,6 +712,7 @@ async function loadReference(source) {
   }
 }
 el("open-reference").addEventListener("click", () => {
+  attachedOnOpen = referenceId || null;
   const named = state.presets.map(preset => [preset.id, preset.name]);
   if (referenceId && !named.some(([id]) => id === referenceId)) named.push([referenceId, "Фрагмент черновика"]);
   fillSelect(el("ref-presets"), [["", "Выберите пресет"], ...named], referenceId);
@@ -625,101 +720,175 @@ el("open-reference").addEventListener("click", () => {
   el("reference-dialog").showModal();
   loadReference(referenceId ? {id: referenceId, name: el("ref-presets").selectedOptions[0]?.text} : null);
 });
-el("reference-dialog").addEventListener("close", resetReference);
-el("ref-file").addEventListener("change", () => {
-  el("ref-presets").value = ""; el("preset-name").value = "";
-  const file = el("ref-file").files[0]; loadReference(file ? {file} : null);
+el("reference-dialog").addEventListener("close", event => {
+  if (!event.currentTarget.open) resetReference();
 });
+function selectReferenceFile(file) {
+  el("ref-presets").value = ""; el("preset-name").value = "";
+  loadReference(file ? {file} : null);
+}
+el("ref-file").addEventListener("change", () => selectReferenceFile(el("ref-file").files[0]));
+const referenceDialog = el("reference-dialog");
+function draggingFiles(event) {
+  return Array.from(event.dataTransfer.types).includes("Files");
+}
+function showFileDrop(event) {
+  if (!draggingFiles(event)) return;
+  event.preventDefault();
+  event.dataTransfer.dropEffect = savingReference ? "none" : "copy";
+  referenceDialog.classList.toggle("drag-over", !savingReference);
+}
+referenceDialog.addEventListener("dragenter", showFileDrop, true);
+referenceDialog.addEventListener("dragover", showFileDrop, true);
+referenceDialog.addEventListener("dragleave", event => {
+  if (!referenceDialog.contains(event.relatedTarget)) referenceDialog.classList.remove("drag-over");
+});
+referenceDialog.addEventListener("drop", event => {
+  if (!draggingFiles(event)) return;
+  event.preventDefault();
+  referenceDialog.classList.remove("drag-over");
+  if (savingReference) return;
+  const files = event.dataTransfer.files;
+  if (files.length !== 1) { message("ref-error", "Перетащите один аудиофайл."); return; }
+  el("ref-file").files = files;
+  selectReferenceFile(files[0]);
+}, true);
 el("ref-presets").addEventListener("change", () => {
   el("ref-file").value = ""; el("preset-name").value = "";
   const select = el("ref-presets");
   loadReference(select.value ? {id: select.value, name: select.selectedOptions[0].text} : null);
 });
-function readBounds() {
+function parseSeconds(input) {
+  const value = input.value.trim().replace(",", ".");
+  return /^(?:\d+(?:\.\d*)?|\.\d+)$/.test(value) ? roundSeconds(Number(value)) : NaN;
+}
+function enteredBounds() {
+  const start = parseSeconds(el("clip-start"));
+  const end = parseSeconds(el("clip-end"));
+  const limit = maxSelectionEnd();
+  if (!Number.isFinite(start) || !Number.isFinite(end) || end > roundSeconds(limit)) return null;
+  // The last displayed tenth can extend just past the decoded file.
+  const boundedEnd = roundSeconds(limit) === 0 ? limit : Math.min(limit, end);
+  return start < boundedEnd && boundedEnd - start <= maxClipLength + 1e-9 ? [start, boundedEnd] : null;
+}
+function readBounds(writeInputs = false) {
   if (!referenceBuffer) return false;
-  const start = el("clip-start").valueAsNumber;
-  const end = el("clip-end").valueAsNumber;
-  const duration = referenceBuffer.duration;
-  if (!Number.isFinite(start) || !Number.isFinite(end) || start < 0 || end <= start || end - duration > .001 || end - start > maxClipLength + .001) {
+  const bounds = enteredBounds();
+  if (!bounds) {
+    el("clip-duration").value = "—";
+    el("apply-reference").disabled = true;
     message("ref-error", "Проверьте начало и конец фрагмента. Длина должна быть больше нуля и до 180 секунд.");
     return false;
   }
-  startSeconds = start; endSeconds = Math.min(duration, start + maxClipLength, end);
-  message("ref-error"); drawWave();
+  selectBounds(bounds[0], bounds[1], writeInputs);
+  message("ref-error");
   return true;
 }
-for (const id of ["clip-start", "clip-end"]) el(id).addEventListener("input", () => { stopPreview(); readBounds(); });
+function wholePresetSelected() {
+  return referenceSource?.id && !el("preset-name").value.trim() &&
+    startSeconds === 0 && endSeconds === maxSelectionEnd() &&
+    referenceBuffer.duration <= maxClipLength &&
+    (referenceBuffer.duration <= recommendedClipLength || el("ref-consent").checked);
+}
+for (const id of ["clip-start", "clip-end"]) {
+  el(id).addEventListener("input", () => { stopPreview(); readBounds(); });
+  el(id).addEventListener("blur", () => readBounds(true));
+}
 function pointerTime(event) {
   const rect = el("waveform").getBoundingClientRect();
   return Math.min(1, Math.max(0, (event.clientX - rect.left) / rect.width)) * referenceBuffer.duration;
 }
 function dragSelection(event) {
-  if (!pointerSelection || !referenceBuffer) return;
-  const time = pointerTime(event), duration = referenceBuffer.duration;
-  const delta = Math.min(.02, duration / 2);
-  if (pointerSelection.handle === "start") startSeconds = Math.min(endSeconds - delta, Math.max(endSeconds - maxClipLength, time));
-  else if (pointerSelection.handle === "end") endSeconds = Math.max(startSeconds + delta, Math.min(startSeconds + maxClipLength, time));
-  else {
-    const length = pointerSelection.end - pointerSelection.start;
-    startSeconds = Math.max(0, Math.min(duration - length, pointerSelection.start + time - pointerSelection.anchor));
-    endSeconds = startSeconds + length;
+  if (!pointerSelection || event.pointerId !== pointerSelection.id || !referenceBuffer) return;
+  if (!pointerSelection.dragging) {
+    if (Math.abs(event.clientX - pointerSelection.x) < 5) return;
+    pointerSelection.dragging = true;
+    stopPreview();
   }
-  message("ref-error"); showBounds();
+  const time = pointerTime(event);
+  const limit = maxSelectionEnd();
+  if (pointerSelection.handle === "start") {
+    const lastStart = Math.max(0, roundSeconds(roundSeconds(endSeconds) - .1));
+    const firstStart = Math.max(0, roundSeconds(endSeconds - maxClipLength));
+    selectBounds(Math.min(lastStart, Math.max(firstStart, roundSeconds(time))), endSeconds, true);
+  } else if (pointerSelection.handle === "end") {
+    const firstEnd = roundSeconds(startSeconds + .1);
+    selectBounds(startSeconds, Math.min(limit, Math.max(firstEnd, Math.min(startSeconds + maxClipLength, roundSeconds(time)))), true);
+  } else {
+    const length = roundSeconds(pointerSelection.end - pointerSelection.start);
+    const shifted = roundSeconds(pointerSelection.start + time - pointerSelection.anchor);
+    const start = Math.max(0, Math.min(roundSeconds(limit - length), shifted));
+    selectBounds(start, Math.min(limit, roundSeconds(start + length) || limit), true);
+  }
+  message("ref-error");
 }
 el("waveform").addEventListener("pointerdown", event => {
-  if (!referenceBuffer || savingReference) return;
-  stopPreview(); const time = pointerTime(event);
+  if (!event.isPrimary || event.button !== 0 || !referenceBuffer || savingReference) return;
+  const time = pointerTime(event);
   const threshold = referenceBuffer.duration * 12 / el("waveform").clientWidth;
   let handle;
   if (time > startSeconds + threshold && time < endSeconds - threshold) handle = "move";
   else handle = Math.abs(time - startSeconds) < Math.abs(time - endSeconds) ? "start" : "end";
-  pointerSelection = {handle, anchor: time, start: startSeconds, end: endSeconds};
-  el("waveform").setPointerCapture(event.pointerId); dragSelection(event);
+  pointerSelection = {id: event.pointerId, x: event.clientX, handle, anchor: time, start: startSeconds, end: endSeconds, dragging: false};
+  el("waveform").setPointerCapture(event.pointerId);
 });
 el("waveform").addEventListener("pointermove", dragSelection);
-el("waveform").addEventListener("lostpointercapture", () => { pointerSelection = null; });
-window.addEventListener("resize", drawWave);
-el("preview-ref").addEventListener("click", async () => {
-  if (previewSource) { stopPreview(); return; }
-  if (!readBounds()) return;
-  try {
-    const ctx = audioEngine();
-    await ctx.resume();
-    if (!referenceBuffer) return;
-    previewSource = ctx.createBufferSource();
-    previewSource.buffer = referenceBuffer;
-    previewSource.connect(ctx.destination);
-    previewSource.onended = stopPreview;
-    previewSource.start(0, startSeconds, endSeconds - startSeconds);
-    el("preview-ref").textContent = "Остановить";
-  } catch (error) { stopPreview(); report(error, "ref-error"); }
+el("waveform").addEventListener("pointerup", event => {
+  if (!pointerSelection || pointerSelection.id !== event.pointerId || !referenceBuffer) return;
+  if (!pointerSelection.dragging) playFrom(pointerTime(event), referenceBuffer.duration);
+  pointerSelection = null;
 });
+el("waveform").addEventListener("lostpointercapture", () => { pointerSelection = null; });
+el("waveform").addEventListener("keydown", event => {
+  if (!referenceBuffer || savingReference) return;
+  const duration = referenceBuffer.duration;
+  const step = event.shiftKey ? 5 : 1;
+  const positions = {ArrowLeft: Math.max(0, playheadSeconds - step),
+                     ArrowRight: Math.min(duration, playheadSeconds + step), Home: 0, End: duration};
+  if (Object.hasOwn(positions, event.key)) {
+    event.preventDefault();
+    if (previewSource) playFrom(positions[event.key], duration);
+    else setPlayhead(positions[event.key]);
+  } else if (event.key === " " || event.key === "Enter") {
+    event.preventDefault();
+    if (previewSource) stopPreview();
+    else playFrom(playheadSeconds < duration ? playheadSeconds : 0, duration);
+  }
+});
+window.addEventListener("resize", drawWave);
+el("preview-ref").addEventListener("click", () => {
+  if (readBounds(true)) playFrom(startSeconds, wholePresetSelected() ? referenceBuffer.duration : endSeconds);
+});
+el("stop-ref").addEventListener("click", stopPreview);
+async function prepareSelectedReference() {
+  if (wholePresetSelected()) return referenceSource.id;
+  const name = el("preset-name").value.trim();
+  if (preparedReference?.start === startSeconds && preparedReference.end === endSeconds && preparedReference.name === name) {
+    return preparedReference.id;
+  }
+  const data = new FormData();
+  if (referenceSource.file) data.append("file", referenceSource.file);
+  else data.append("source_id", referenceSource.id);
+  data.append("start", String(startSeconds)); data.append("end", String(endSeconds));
+  data.append("long_confirmed", String(el("ref-consent").checked));
+  if (name) data.append("name", name);
+  const result = await api("/api/references", "POST", data);
+  preparedReference = {id: result.id, start: startSeconds, end: endSeconds, name};
+  return result.id;
+}
 el("reference-form").addEventListener("submit", async event => {
   event.preventDefault();
-  if (savingReference || !readBounds() || !referenceSource) return;
+  if (savingReference || !readBounds() || !referenceSource || el("apply-reference").disabled) return;
   savingReference = true;
   const id = selectedDraft;
-  const name = el("preset-name").value.trim();
   const close = document.querySelector('[data-close="reference-dialog"]');
   stopPreview(); close.disabled = true; el("trim-fields").disabled = true;
   el("ref-file").disabled = true; el("ref-presets").disabled = true;
   el("ref-status").textContent = "Применяем фрагмент…";
   try {
-    let selected = referenceSource.id;
-    if (!selected || name || startSeconds !== 0 || Math.abs(endSeconds - referenceBuffer.duration) > .001) {
-      const data = new FormData();
-      if (referenceSource.file) data.append("file", referenceSource.file);
-      else data.append("source_id", referenceSource.id);
-      data.append("start", String(startSeconds)); data.append("end", String(endSeconds));
-      if (name) data.append("name", name);
-      const result = await api("/api/references", "POST", data);
-      selected = result.id;
-      if (name) state.presets.push({id: result.id, name});
-    }
-    if (selectedDraft === id) {
-      referenceId = selected;
-      renderRefLabel(); markChanged(); await persistDraft();
-    }
+    const clipId = await prepareSelectedReference();
+    if (selectedDraft !== id) throw new Error("Черновик больше недоступен.");
+    await persistDraft(clipId);
     el("reference-dialog").close(); await refresh();
   } catch (error) { report(error, "ref-error"); el("ref-status").textContent = "Не удалось применить фрагмент."; }
   finally {
