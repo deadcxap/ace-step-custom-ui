@@ -8,6 +8,8 @@ from contextlib import contextmanager
 from pathlib import Path
 from uuid import uuid4
 
+from app.usage import Usage, add_usage
+
 
 SESSION_SECONDS = 7 * 24 * 60 * 60
 
@@ -20,9 +22,11 @@ class Storage:
         with self.connect() as db:
             db.executescript("""
                 PRAGMA journal_mode=WAL;
+                BEGIN IMMEDIATE;
                 CREATE TABLE IF NOT EXISTS draft (
                     id TEXT PRIMARY KEY, request TEXT NOT NULL, brief TEXT NOT NULL,
-                    reference_id TEXT, revision INTEGER NOT NULL DEFAULT 0, created REAL NOT NULL
+                    reference_id TEXT, revision INTEGER NOT NULL DEFAULT 0, created REAL NOT NULL,
+                    usage TEXT
                 );
                 CREATE TABLE IF NOT EXISTS session (
                     digest BLOB PRIMARY KEY, expires REAL NOT NULL
@@ -33,6 +37,8 @@ class Storage:
                 );
                 INSERT OR IGNORE INTO settings VALUES (1, 0, 'chime');
             """)
+            if "usage" not in {row["name"] for row in db.execute("PRAGMA table_info(draft)")}:
+                db.execute("ALTER TABLE draft ADD COLUMN usage TEXT")
 
     @contextmanager
     def connect(self):
@@ -46,7 +52,8 @@ class Storage:
 
     @staticmethod
     def _draft(row):
-        return {**dict(row), "brief": json.loads(row["brief"])}
+        return {**dict(row), "brief": json.loads(row["brief"]),
+                "usage": json.loads(row["usage"]) if row["usage"] else None}
 
     def drafts(self):
         with self.connect() as db:
@@ -57,12 +64,22 @@ class Storage:
             row = db.execute("SELECT * FROM draft WHERE id = ?", (draft_id,)).fetchone()
             return self._draft(row) if row else None
 
-    def create_draft(self, request, brief):
+    def create_draft(self, request, brief, usage: Usage | None = None):
         key = uuid4().hex
         with self.connect() as db:
-            db.execute("INSERT INTO draft (id,request,brief,created) VALUES (?,?,?,?)",
-                       (key, request, json.dumps(brief, ensure_ascii=False), time.time()))
+            db.execute("INSERT INTO draft (id,request,brief,created,usage) VALUES (?,?,?,?,?)",
+                       (key, request, json.dumps(brief, ensure_ascii=False), time.time(),
+                        json.dumps(usage) if usage is not None else None))
         return self.draft(key)
+
+    def add_usage(self, key: str, sample: Usage):
+        with self.connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            row = db.execute("SELECT usage FROM draft WHERE id=?", (key,)).fetchone()
+            if row is not None:
+                previous = json.loads(row["usage"]) if row["usage"] else None
+                total = add_usage(previous, sample)
+                db.execute("UPDATE draft SET usage=? WHERE id=?", (json.dumps(total), key))
 
     def update_draft(self, key, brief, reference_id, revision=None):
         with self.connect() as db:

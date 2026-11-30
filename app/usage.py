@@ -1,0 +1,41 @@
+"""Per-song accounting from OpenRouter chat completion responses."""
+
+from decimal import Decimal
+from math import isfinite
+from typing import TypedDict
+
+
+class Usage(TypedDict):
+    total_tokens: int | None
+    cost_usd: str | None
+
+
+def empty_usage() -> Usage:
+    return {"total_tokens": 0, "cost_usd": "0"}
+
+
+def completion_usage(body) -> Usage:
+    raw = body.get("usage") if isinstance(body, dict) else None
+    if not isinstance(raw, dict):
+        return {"total_tokens": None, "cost_usd": None}
+    tokens = raw.get("total_tokens")
+    cost = raw.get("cost")
+    # The response decoder preserves fractional JSON numbers as Decimal.
+    charge = None
+    if isinstance(cost, Decimal) or type(cost) is int:
+        value = Decimal(cost)
+        if value.is_finite() and value >= 0 and isfinite(float(value)):
+            charge = str(value)
+    return {"total_tokens": tokens if type(tokens) is int and tokens >= 0 else None,
+            "cost_usd": charge}
+
+
+def add_usage(total: Usage | None, sample: Usage) -> Usage:
+    """A total is known only when every contributing response reported it."""
+    tokens = cost = None
+    if total is not None:
+        if total["total_tokens"] is not None and sample["total_tokens"] is not None:
+            tokens = total["total_tokens"] + sample["total_tokens"]
+        if total["cost_usd"] is not None and sample["cost_usd"] is not None:
+            cost = str(Decimal(total["cost_usd"]) + Decimal(sample["cost_usd"]))
+    return {"total_tokens": tokens, "cost_usd": cost}

@@ -48,7 +48,10 @@ class FakeServices:
                 "bpm": 115, "time": "4", "duration": None,
                 "lyrics": "\n\n".join([verse, chorus, verse, chorus]),
             }
-            return httpx.Response(200, json={"choices": [{"message": {"content": json.dumps(reply)}}]})
+            return httpx.Response(200, json={
+                "choices": [{"message": {"content": json.dumps(reply)}}],
+                "usage": {"prompt_tokens": 120, "completion_tokens": 80, "total_tokens": 200, "cost": 0.0012},
+            })
         if path == "/release_task":
             assert self.active is None, "The panel submitted overlapping tasks"
             if request.headers["content-type"].startswith("multipart/"):

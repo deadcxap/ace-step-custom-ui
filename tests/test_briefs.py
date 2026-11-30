@@ -1,4 +1,5 @@
 import json
+import sqlite3
 
 import httpx
 import pytest
@@ -6,6 +7,8 @@ from pydantic import ValidationError
 
 from app.briefs import Brief
 from app.clients.openrouter import OpenRouter
+from app.storage import Storage
+from app.usage import add_usage, empty_usage
 
 
 SONG = {"style": "swing jazz", "lyrics": "[Verse]\nКот", "bpm": 110, "time": "4", "duration": 90}
@@ -20,6 +23,75 @@ def test_language_inference_and_manual_override():
     assert Brief(**{**SONG, "lyrics": "[Verse]\nCat"}).language == "en"
     assert Brief(**SONG, language="en").language == "en"
     assert Brief(**{k: v for k, v in SONG.items() if k != "time"}).time == "4"
+
+
+async def test_openrouter_records_both_billed_attempts_before_validating_lyrics():
+    responses = iter([
+        {"choices": [], "usage": {"total_tokens": 55, "cost": 0.00123}},
+        {"choices": [{"message": {"content": json.dumps({**SONG, "reject": False})}}],
+         "usage": {"total_tokens": 75, "cost": 0.00006}},
+    ])
+    charges = []
+    async with httpx.AsyncClient(transport=httpx.MockTransport(
+        lambda _: httpx.Response(200, json=next(responses))
+    )) as http:
+        await OpenRouter(http, "test/model", "test", "low").generate("Песня", on_usage=charges.append)
+    assert charges == [{"total_tokens": 55, "cost_usd": "0.00123"},
+                       {"total_tokens": 75, "cost_usd": "0.00006"}]
+    assert add_usage(charges[0], charges[1]) == {"total_tokens": 130, "cost_usd": "0.00129"}
+
+
+@pytest.mark.parametrize(("usage", "expected"), [
+    (None, {"total_tokens": None, "cost_usd": None}),
+    ({"cost": 0, "total_tokens": 0}, {"total_tokens": 0, "cost_usd": "0"}),
+    ({"cost": "invalid", "total_tokens": 10}, {"total_tokens": 10, "cost_usd": None}),
+    ({"cost": 0.001, "total_tokens": True}, {"total_tokens": None, "cost_usd": "0.001"}),
+])
+async def test_accounting_survives_missing_usage_and_rejected_regeneration(usage, expected):
+    reply = {"choices": [{"message": {"content": json.dumps({**SONG, "reject": True})}}],
+             "usage": usage}
+    charges = []
+    async with httpx.AsyncClient(transport=httpx.MockTransport(lambda _: httpx.Response(200, json=reply))) as http:
+        with pytest.raises(ValueError, match="отклонён"):
+            await OpenRouter(http, "test/model", "test", "low").generate("Песня", on_usage=charges.append)
+    assert charges == [expected]
+
+
+@pytest.mark.parametrize(("failure", "expected"), [
+    (httpx.ConnectTimeout("before send"), []),
+    (httpx.ReadTimeout("after send"), [{"total_tokens": None, "cost_usd": None}]),
+    (httpx.Response(401), []),
+    (httpx.Response(502), [{"total_tokens": None, "cost_usd": None}]),
+    (httpx.Response(400, json={"usage": {"total_tokens": 3, "cost": 0}}), [{"total_tokens": 3, "cost_usd": "0"}]),
+])
+async def test_accounting_when_openrouter_request_fails(failure, expected):
+    def fail(request):
+        if isinstance(failure, httpx.RequestError):
+            raise failure
+        return failure
+
+    charges = []
+    async with httpx.AsyncClient(transport=httpx.MockTransport(fail)) as http:
+        with pytest.raises(ValueError, match="OpenRouter"):
+            await OpenRouter(http, "test/model", "test", "low").generate("Песня", on_usage=charges.append)
+    assert charges == expected
+
+
+def test_draft_accounting_persists_edits_and_unknown_legacy_cost(tmp_path):
+    with sqlite3.connect(tmp_path / "panel.sqlite3") as old:
+        old.execute("""CREATE TABLE draft (id TEXT PRIMARY KEY, request TEXT NOT NULL, brief TEXT NOT NULL,
+                    reference_id TEXT, revision INTEGER NOT NULL DEFAULT 0, created REAL NOT NULL)""")
+        old.execute("INSERT INTO draft (id,request,brief,created) VALUES ('old','old',?,1)", (json.dumps(SONG),))
+    store = Storage(tmp_path, "test", "test")
+    assert store.draft("old")["usage"] is None
+    sample = {"total_tokens": 8, "cost_usd": "0.0011"}
+    store.add_usage("old", sample)
+    assert store.draft("old")["usage"] == {"total_tokens": None, "cost_usd": None}
+    key = store.create_draft("new", SONG, usage=add_usage(empty_usage(), sample))["id"]
+    store.add_usage(key, {"total_tokens": 2, "cost_usd": None})
+    store.add_usage(key, sample)
+    assert store.update_draft(key, SONG, None, revision=0)
+    assert Storage(tmp_path, "test", "test").draft(key)["usage"] == {"total_tokens": 18, "cost_usd": None}
 
 
 def test_manual_duration_accepts_auto_and_the_supported_range():

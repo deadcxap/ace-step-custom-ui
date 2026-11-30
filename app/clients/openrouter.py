@@ -1,9 +1,12 @@
+from collections.abc import Callable
+from decimal import Decimal
 from pathlib import Path
 from urllib.parse import quote
 
 import httpx
 
 from app.briefs import MAX_DURATION, MIN_DURATION, Brief, ModelReply
+from app.usage import Usage, completion_usage
 
 
 BASE_URL = "https://openrouter.ai/api/v1"
@@ -14,8 +17,8 @@ class RequestedDurationError(ValueError):
     """The listener's explicit track length falls outside the generator's range."""
 
 
-def _parse_reply(response: httpx.Response) -> Brief | None:
-    choice = response.json()["choices"][0]
+def _parse_reply(body) -> Brief | None:
+    choice = body["choices"][0]
     if choice.get("finish_reason") == "content_filter" or choice["message"].get("refusal"):
         return None
     reply = ModelReply.model_validate_json(choice["message"]["content"])
@@ -57,7 +60,7 @@ class OpenRouter:
         if not supported:
             raise ValueError("У модели OpenRouter нет провайдера с поддержкой структурированных ответов.")
 
-    async def generate(self, request: str) -> Brief:
+    async def generate(self, request: str, *, on_usage: Callable[[Usage], None] | None = None) -> Brief:
         messages = [{"role": "system", "content": self.prompt}, {"role": "user", "content": request}]
         body = {
             "model": self.model,
@@ -74,13 +77,23 @@ class OpenRouter:
                 response = await self.http.post(
                     f"{BASE_URL}/chat/completions", headers=self.headers, json=body, timeout=45
                 )
-                response.raise_for_status()
-            except httpx.HTTPStatusError as exc:
-                raise ValueError(f"Ошибка OpenRouter (HTTP {exc.response.status_code}). Проверьте ключ, модель и баланс.") from None
-            except httpx.RequestError:
+            except httpx.RequestError as exc:
+                # After dispatch the provider may bill a completion whose reply was lost.
+                if on_usage is not None and not isinstance(exc, (httpx.PoolTimeout, httpx.ConnectTimeout, httpx.ConnectError)):
+                    on_usage(completion_usage(None))
                 raise ValueError("Не удалось получить ответ OpenRouter. Проверьте подключение и попробуйте ещё раз.") from None
             try:
-                brief = _parse_reply(response)
+                reply = response.json(parse_float=Decimal)
+            except ValueError:
+                reply = None
+            reported_usage = isinstance(reply, dict) and isinstance(reply.get("usage"), dict)
+            if on_usage is not None and (response.is_success or reported_usage or response.is_server_error
+                                         or response.status_code == 408):
+                on_usage(completion_usage(reply))
+            if not response.is_success:
+                raise ValueError(f"Ошибка OpenRouter (HTTP {response.status_code}). Проверьте ключ, модель и баланс.")
+            try:
+                brief = _parse_reply(reply)
             except RequestedDurationError:
                 raise
             except (ValueError, TypeError, KeyError, IndexError, AttributeError):
