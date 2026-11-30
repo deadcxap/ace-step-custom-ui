@@ -8,6 +8,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
 from fastapi.templating import Jinja2Templates
 from pydantic import BaseModel
+from starlette.types import Receive, Scope, Send
 
 from app.briefs import Brief
 from app.sources.manual import ManualRequest
@@ -25,6 +26,20 @@ class DraftEdit(BaseModel):
 class PlaybackSettings(BaseModel):
     autoplay: bool
     sound: Literal["chime", "bell", "off"]
+
+
+class TrackResponse(FileResponse):
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        try:
+            track = open(self.path, "rb")
+        except FileNotFoundError:
+            raise HTTPException(404, "Трек не найден.") from None
+        with track:
+            # Keep the Linux inode readable across an unlink, including range requests.
+            self.path = f"/proc/self/fd/{track.fileno()}"
+            # Only this process can reopen its descriptor for the response body.
+            extensions = {k: v for k, v in scope.get("extensions", {}).items() if k != "http.response.pathsend"}
+            await super().__call__({**scope, "extensions": extensions}, receive, send)
 
 
 def attach_routes(app: FastAPI):
@@ -173,7 +188,7 @@ def attach_routes(app: FastAPI):
         path = state.queue.media(key)
         if path is None:
             raise HTTPException(404, "Трек не найден.")
-        return FileResponse(path, media_type="audio/mpeg", filename=f"song-{key}.mp3" if download else None)
+        return TrackResponse(path, media_type="audio/mpeg", filename=f"song-{key}.mp3" if download else None)
 
     @app.put("/api/settings")
     async def save_settings(payload: PlaybackSettings):

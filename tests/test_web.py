@@ -1,9 +1,13 @@
+import asyncio
 import io
 import shutil
+import threading
 import time
 import wave
+from concurrent.futures import ThreadPoolExecutor
 
 import pytest
+from fastapi.responses import FileResponse
 from fastapi.testclient import TestClient
 
 from app.config import Settings
@@ -150,3 +154,43 @@ def test_approval_freezes_clip_fifo_and_history(tmp_path):
         assert restarted.delete(f"/api/history/{second['id']}").is_success
         assert restarted.get(media).status_code == 404
         assert not list(tmp_path.rglob("*.mp3"))
+
+
+@pytest.mark.skipif(not shutil.which("ffmpeg"), reason="FFmpeg is required for the HTTP audio flow")
+def test_clearing_history_during_a_range_download(tmp_path, monkeypatch):
+    with panel(tmp_path, FakeServices()) as client:
+        login(client)
+        song = draft(client, "Песня на память")
+        key = song["id"]
+        assert client.post(f"/api/drafts/{key}/approve", json={"brief": song["brief"]}).is_success
+        jobs_matching(client, lambda jobs: jobs and jobs[0]["status"] == "ready")
+        url = f"/api/audio/{key}"
+        expected = client.get(url).content[:64]
+
+        # Pause the transfer after the server has committed to its range response.
+        headers_sent = threading.Event()
+        resume = threading.Event()
+        serve_file = FileResponse.__call__
+
+        async def pause_after_headers(response, scope, receive, send):
+            async def paused_send(message):
+                await send(message)
+                if message["type"] == "http.response.start":
+                    headers_sent.set()
+                    assert await asyncio.to_thread(resume.wait, 5)
+
+            await serve_file(response, scope, receive, paused_send)
+
+        monkeypatch.setattr(FileResponse, "__call__", pause_after_headers)
+        with ThreadPoolExecutor(max_workers=1) as reader:
+            download = reader.submit(client.get, url + "?download=true", headers={"Range": "bytes=0-63"})
+            try:
+                assert headers_sent.wait(5)
+                assert client.delete("/api/history").is_success
+                assert not list(tmp_path.rglob("*.mp3"))
+                assert client.get(url).status_code == 404
+            finally:
+                resume.set()
+            partial = download.result(timeout=5)
+        assert partial.status_code == 206 and partial.content == expected
+        assert "attachment" in partial.headers["content-disposition"]
