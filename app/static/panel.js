@@ -523,7 +523,8 @@ function nextSong() {
   else selectTrack(job, "ready");
 }
 function handleReady() {
-  const ready = state.jobs.filter(job => job.status === "ready").sort((a,b) => a.ready_at - b.ready_at);
+  // The single generator completes jobs in the FIFO order returned by the server.
+  const ready = state.jobs.filter(job => job.status === "ready");
   const ids = new Set(ready.map(item => item.id));
   // After a reload, only announce jobs this tab was waiting for.
   const pending = knownReady === null ? readCache("studio.pendingJobs") : null;

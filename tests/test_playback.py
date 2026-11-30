@@ -84,10 +84,23 @@ async def test_manual_playback_keeps_three_completions_in_order_across_mode_chan
     assert await page.evaluate("heard") == {"notes": [880, 880, 880], "tracks": ["Первая", "Первая", "Вторая"]}
 
 
-async def test_autoplay_finishes_two_songs_in_order_with_the_signal_disabled(studio):
+async def test_autoplay_preserves_fifo_when_completion_times_go_backwards(studio):
     page = studio
     await configure_audio(page, "off", True)
     await page.evaluate(AUDIO_OBSERVER)
+
+    async def report_completions_together(route):
+        state = await (await route.fetch()).json()
+        ready = [job for job in state["jobs"] if job["status"] == "ready"]
+        if len(ready) == 2:
+            # The clock moved back between songs, while the server kept FIFO order.
+            ready[1]["ready_at"] = ready[0]["ready_at"] - 1
+        else:
+            # Simulate a poll that sees both completions for the first time.
+            state["jobs"] = [job for job in state["jobs"] if job["status"] != "ready"]
+        await route.fulfill(json=state)
+
+    await page.route("**/api/state", report_completions_together)
     await submit_song(page, "Первая")
     await submit_song(page, "Вторая")
     await page.wait_for_function(
