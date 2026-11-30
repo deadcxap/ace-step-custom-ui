@@ -1,6 +1,9 @@
+import asyncio
 import secrets
+from functools import reduce
 from pathlib import Path
 from typing import Literal
+from weakref import WeakValueDictionary
 from urllib.parse import urlsplit
 
 from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
@@ -13,6 +16,7 @@ from starlette.types import Receive, Scope, Send
 from app.briefs import Brief
 from app.sources.manual import ManualRequest
 from app.storage import SESSION_SECONDS
+from app.usage import add_usage, empty_usage
 
 templates = Jinja2Templates(directory=Path(__file__).parent / "templates")
 COOKIE = "ace_session"
@@ -44,6 +48,8 @@ class TrackResponse(FileResponse):
 
 def attach_routes(app: FastAPI):
     state = app.state
+    # An approval must include charges from any regeneration already in flight.
+    draft_locks: WeakValueDictionary[str, asyncio.Lock] = WeakValueDictionary()
 
     @app.middleware("http")
     async def access(request: Request, call_next):
@@ -113,9 +119,9 @@ def attach_routes(app: FastAPI):
     async def service_health():
         return state.health.snapshot()
 
-    async def generate(text):
+    async def generate(text, on_usage):
         await state.ensure_model()
-        return (await state.llm.generate(text)).model_dump()
+        return (await state.llm.generate(text, on_usage=on_usage)).model_dump()
 
     def draft_or_404(key):
         draft = state.store.draft(key)
@@ -133,16 +139,20 @@ def attach_routes(app: FastAPI):
 
     @app.post("/api/drafts", status_code=201)
     async def new_draft(payload: ManualRequest):
-        return state.store.create_draft(payload.request, await generate(payload.request))
+        samples = []
+        brief = await generate(payload.request, samples.append)
+        usage = reduce(add_usage, samples, empty_usage()) if samples else None
+        return state.store.create_draft(payload.request, brief, usage=usage)
 
     @app.post("/api/drafts/{key}/regenerate")
     async def regenerate(key: str):
-        draft = draft_or_404(key)
-        brief = await generate(draft["request"])
-        updated = state.store.update_draft(key, brief, draft["reference_id"], draft["revision"])
-        if updated is None:
-            raise HTTPException(409, "Черновик изменился во время генерации. Откройте его снова.")
-        return updated
+        async with draft_locks.setdefault(key, asyncio.Lock()):
+            draft = draft_or_404(key)
+            brief = await generate(draft["request"], lambda sample: state.store.add_usage(key, sample))
+            updated = state.store.update_draft(key, brief, draft["reference_id"], draft["revision"])
+            if updated is None:
+                raise HTTPException(409, "Черновик изменился во время генерации. Откройте его снова.")
+            return updated
 
     @app.put("/api/drafts/{key}")
     async def update(key: str, payload: DraftEdit):
@@ -154,14 +164,16 @@ def attach_routes(app: FastAPI):
 
     @app.post("/api/drafts/{key}/approve")
     async def approve(key: str, payload: DraftEdit):
-        draft = state.store.draft(key)
-        if draft is None:
-            if any(job["id"] == key for job in state.queue.state()):
-                return {"ok": True, "id": key}
-            raise HTTPException(404, "Черновик уже закрыт.")
-        state.queue.enqueue(key, draft["request"], payload.brief.model_dump(), selected_reference(payload.reference_id))
-        state.store.remove_draft(key)
-        return {"ok": True, "id": key}
+        async with draft_locks.setdefault(key, asyncio.Lock()):
+            draft = state.store.draft(key)
+            if draft is None:
+                if any(job["id"] == key for job in state.queue.state()):
+                    return {"ok": True, "id": key}
+                raise HTTPException(404, "Черновик уже закрыт.")
+            state.queue.enqueue(key, draft["request"], payload.brief.model_dump(),
+                                selected_reference(payload.reference_id), usage=draft["usage"])
+            state.store.remove_draft(key)
+            return {"ok": True, "id": key}
 
     @app.delete("/api/drafts/{key}")
     async def discard(key: str):
@@ -172,6 +184,13 @@ def attach_routes(app: FastAPI):
     async def withdraw(key: str):
         state.queue.withdraw(key)
         return {"ok": True}
+
+    @app.get("/api/history/{key}")
+    async def history_detail(key: str):
+        detail = await state.queue.history_detail(key)
+        if detail is None:
+            raise HTTPException(404, "Запись истории не найдена.")
+        return detail
 
     @app.delete("/api/history/{key}")
     async def delete_result(key: str):

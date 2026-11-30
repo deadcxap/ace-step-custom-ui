@@ -94,7 +94,9 @@ class AceStep:
         self.headers = {"Authorization": f"Bearer {api_key}"}
 
     async def submit(self, brief: dict, reference: Path | None) -> str:
-        payload = generation_payload(brief)
+        return await self.submit_payload(generation_payload(brief), reference)
+
+    async def submit_payload(self, payload: dict, reference: Path | None) -> str:
         options = dict(headers=self.headers, follow_redirects=False, timeout=12)
         url = self.base + "/release_task"
         try:

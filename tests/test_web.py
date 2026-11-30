@@ -8,6 +8,7 @@ import time
 import wave
 from concurrent.futures import ThreadPoolExecutor
 
+import httpx
 import pytest
 from fastapi.responses import FileResponse
 from fastapi.testclient import TestClient
@@ -87,6 +88,7 @@ def test_model_recovery_draft_lifecycle_and_access(tmp_path):
     with panel(tmp_path, upstream) as client:
         assert client.get("/").headers["location"] == "/login"
         assert client.get("/api/state").status_code == 401
+        assert client.get("/api/history/any").status_code == 401
         assert client.get("/api/audio/any").status_code == 401
         assert client.post("/login", data={"username": "streamer", "password": "wrong"}).status_code == 401
         login(client)
@@ -138,6 +140,11 @@ def test_approval_freezes_clip_fifo_and_history(tmp_path):
         login(client)
         first = draft(client, "Первая песня")
         second = draft(client, "Вторая песня")
+        first_route = f"/api/drafts/{first['id']}"
+        upstream.reject = True
+        assert client.post(first_route + "/regenerate").status_code == 400
+        upstream.reject = False
+        assert client.post(first_route + "/regenerate").is_success
 
         raw = io.BytesIO()
         with wave.open(raw, "wb") as audio:
@@ -151,8 +158,10 @@ def test_approval_freezes_clip_fifo_and_history(tmp_path):
         with wave.open(io.BytesIO(reference), "rb") as audio:
             assert audio.getnframes() == 24000 and any(audio.readframes(5))
 
-        url = f"/api/drafts/{first['id']}/approve"
-        edit = {"brief": {**first["brief"], "bpm": 160, "time": "6", "duration": 210}, "reference_id": clip_id}
+        url = first_route + "/approve"
+        lyrics = "[Verse]\nУтверждённая строка\n\n[Chorus - anthemic]\n(Ла-ла)"
+        edit = {"brief": {**first["brief"], "lyrics": lyrics, "bpm": 160, "time": "6", "duration": 210},
+                "reference_id": clip_id, "usage": {"total_tokens": 1, "cost_usd": "0"}}
         assert not upstream.submissions
         assert client.post(url, json=edit).is_success
         assert client.post(url, json=edit).is_success
@@ -168,7 +177,19 @@ def test_approval_freezes_clip_fifo_and_history(tmp_path):
         assert submitted["audio_duration"] == "210"
         assert client.delete(f"/api/history/{first['id']}").status_code == 400
         upstream.held_tasks.remove(1)
-        jobs_matching(client, lambda jobs: jobs[0]["status"] == "ready" and jobs[1]["status"] == "running")
+        first_job, _ = jobs_matching(client, lambda jobs: jobs[0]["status"] == "ready" and jobs[1]["status"] == "running")
+        assert first_job["usage"] == {"total_tokens": 600, "cost_usd": "0.0036"}
+        assert first_job["elapsed_seconds"] >= 0
+        assert first_job["duration_seconds"] == pytest.approx(2, abs=0.1)
+        assert "payload" not in first_job and lyrics not in str(first_job)
+        detail_url = f"/api/history/{first['id']}"
+        detail = client.get(detail_url).json()
+        assert detail["payload"]["lyrics"] == lyrics
+        assert detail["payload"]["prompt"] == submitted["prompt"]
+        assert detail["payload"]["audio_duration"] == 210
+        assert detail["has_reference"] is True
+        assert detail["usage"] == first_job["usage"]
+        assert "ace-test-token" not in str(detail) and "generator.test" not in str(detail)
         media = f"/api/audio/{first['id']}"
         full = client.get(media + "?download=true")
         assert full.status_code == 200 and full.headers["content-type"].startswith("audio/mpeg")
@@ -176,6 +197,7 @@ def test_approval_freezes_clip_fifo_and_history(tmp_path):
         part = client.get(media, headers={"Range": "bytes=0-63"})
         assert part.status_code == 206 and part.content == full.content[:64]
         assert client.delete("/api/history").is_success
+        assert client.get(detail_url).status_code == 404
         assert client.get(media).status_code == 404 and not list(tmp_path.rglob("*.mp3"))
         jobs = client.get("/api/state").json()["jobs"]
         assert len(jobs) == 1 and jobs[0]["id"] == second["id"]
@@ -189,10 +211,45 @@ def test_approval_freezes_clip_fifo_and_history(tmp_path):
         media = f"/api/audio/{second['id']}"
         assert restarted.get(media, headers={"Range": "bytes=0-63"}).status_code == 401
         login(restarted)
+        detail = restarted.get(f"/api/history/{second['id']}").json()
+        assert "audio_duration" not in detail["payload"]
+        assert detail["has_reference"] is False
+        assert detail["usage"] == {"total_tokens": 200, "cost_usd": "0.0012"}
         assert restarted.get(media).is_success
         assert restarted.delete(f"/api/history/{second['id']}").is_success
         assert restarted.get(media).status_code == 404
         assert not list(tmp_path.rglob("*.mp3"))
+
+
+async def test_approval_in_another_tab_includes_inflight_regeneration(tmp_path, monkeypatch):
+    upstream = FakeServices()
+    config = Settings(tmp_path, "http://ace.test", "test", "test", "example/songwriter", "admin", "demo")
+    app = create_app(config, transport=upstream.transport())
+    async with app.router.lifespan_context(app), httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://panel.test"
+    ) as client:
+        await client.post("/login", data={"username": "admin", "password": "demo"})
+        draft = (await client.post("/api/drafts", json={"request": "Две вкладки"})).json()
+        path = "/api/drafts/" + draft["id"]
+        started, release = asyncio.Event(), asyncio.Event()
+        generate = app.state.llm.generate
+
+        async def slow_completion(*args, **kwargs):
+            started.set()
+            await release.wait()
+            return await generate(*args, **kwargs)
+
+        monkeypatch.setattr(app.state.llm, "generate", slow_completion)
+        async with asyncio.timeout(5):
+            regeneration = asyncio.create_task(client.post(path + "/regenerate"))
+            await started.wait()
+            approval = asyncio.create_task(client.post(path + "/approve", json={"brief": draft["brief"]}))
+            await asyncio.sleep(0)
+            release.set()
+            assert (await regeneration).is_success
+            assert (await approval).is_success
+        jobs = (await client.get("/api/state")).json()["jobs"]
+        assert len(jobs) == 1 and jobs[0]["usage"] == {"total_tokens": 400, "cost_usd": "0.0024"}
 
 
 @pytest.mark.skipif(not shutil.which("ffmpeg"), reason="FFmpeg is required for the HTTP audio flow")

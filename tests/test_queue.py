@@ -7,7 +7,7 @@ import httpx
 import pytest
 
 import app.queue as queue_module
-from app.clients.ace_step import AceError, AceStep, JobUpdate, SubmissionUncertain
+from app.clients.ace_step import AceError, AceStep, JobUpdate, SubmissionUncertain, generation_payload
 from app.queue import Queue
 
 
@@ -22,8 +22,8 @@ class Generator:
         self.is_idle = False
         self.submit_error = None
 
-    async def submit(self, brief, clip):
-        self.submissions.append((brief, clip.read_bytes() if clip else None))
+    async def submit_payload(self, payload, clip):
+        self.submissions.append((payload, clip.read_bytes() if clip else None))
         if self.submit_error:
             raise self.submit_error
         return str(len(self.submissions))
@@ -49,10 +49,12 @@ async def test_fifo_duplicate_approval_snapshot_and_restart(tmp_path):
     queue = Queue(tmp_path, generator, poll_interval=0.01)
     reference = tmp_path / "preset.wav"
     reference.write_bytes(b"approved excerpt")
-    queue.enqueue("one", "Первая", BRIEF, reference)
+    usage = {"total_tokens": 448, "cost_usd": 0.0023}
+    queue.enqueue("one", "Первая", BRIEF, reference, usage=usage)
     queue.enqueue("one", "Повтор", BRIEF, None)
     queue.enqueue("two", "Вторая", BRIEF, None)
     reference.write_bytes(b"another excerpt")
+    assert await queue.history_detail("one") is None
     assert [job["position"] for job in queue.state()] == [1, 2]
     worker = asyncio.create_task(queue.run())
     try:
@@ -73,11 +75,22 @@ async def test_fifo_duplicate_approval_snapshot_and_restart(tmp_path):
         worker.cancel()
         with suppress(asyncio.CancelledError):
             await worker
-    assert generator.submissions == [(BRIEF, b"approved excerpt"), (BRIEF, None)]
+    expected = generation_payload(BRIEF)
+    assert generator.submissions == [(expected, b"approved excerpt"), (expected, None)]
+    detail = await resumed.history_detail("one")
+    assert detail["payload"] == expected and detail["has_reference"]
+    assert detail["elapsed_seconds"] >= 0 and detail["duration_seconds"] is None  # Mock files contain no MP3.
+    assert detail["usage"] == resumed.state()[0]["usage"] == usage
+    assert not (await resumed.history_detail("two"))["has_reference"]
+    assert "payload" not in resumed.state()[0]
     assert resumed.media("one").read_bytes() == b"/v1/audio?path=one"
     assert resumed.media("two").read_bytes() == b"/v1/audio?path=two"
     first_path = resumed.media("one")
     resumed.delete("one")
+    assert await resumed.history_detail("one") is None
+    with resumed._db() as db:
+        tombstone = db.execute("SELECT payload,usage,clip FROM jobs WHERE id='one'").fetchone()
+    assert tuple(tombstone) == (None, None, None)
     assert not first_path.exists()
     resumed.enqueue("one", "Запоздалый повтор", BRIEF, None)
     resumed.enqueue("three", "На потом", BRIEF, None)
@@ -113,6 +126,7 @@ async def test_timeout_holds_slot_until_idle(tmp_path, monkeypatch):
     await queue._step()
     await queue._step()
     assert [job["status"] for job in queue.state()] == ["failed", "running"]
+    assert (await queue.history_detail("a"))["elapsed_seconds"] == 184
     assert len(generator.submissions) == 2
 
 
@@ -134,6 +148,7 @@ async def test_ready_track_is_recovered_after_panel_misses_the_deadline(tmp_path
     await resumed._step()
     assert resumed.media("a").read_bytes() == b"/v1/audio?path=finished.flac"
     assert resumed.state()[0]["error"] is None
+    assert (await resumed.history_detail("a"))["elapsed_seconds"] == 240
     assert len(generator.submissions) == 1
     await resumed._step()
     assert [job["status"] for job in resumed.state()] == ["ready", "running"]
@@ -260,6 +275,42 @@ async def test_running_job_from_older_database_keeps_last_contact(tmp_path, monk
     assert len(generator.submissions) == 1
 
 
+async def test_legacy_history_migrates_and_measures_saved_tracks_once(tmp_path, monkeypatch):
+    generator = Generator()
+    queue = Queue(tmp_path, generator)
+    for key in ("removed", "old", "newer", "damaged"):
+        queue.enqueue(key, key, BRIEF)
+    queue.withdraw("removed")
+    with queue._db() as db:
+        db.execute("UPDATE jobs SET status='ready', submitted_at=100, ready_at=137 WHERE id IN ('old','newer')")
+        db.execute("UPDATE jobs SET brief='broken json' WHERE id='damaged'")
+        for column in ("payload", "usage", "duration_seconds"):
+            db.execute(f"ALTER TABLE jobs DROP COLUMN {column}")
+
+    measured = []
+    def measure(path):
+        measured.append(path.name)
+        return 97.2
+    monkeypatch.setattr(queue_module, "_mp3_seconds", measure)
+    migrated = Queue(tmp_path, generator, poll_interval=0.01)
+    worker = asyncio.create_task(migrated.run())
+    try:
+        await wait_until(lambda: migrated.state()[0]["duration_seconds"] is not None)
+    finally:
+        worker.cancel()
+        with suppress(asyncio.CancelledError):
+            await worker
+    assert measured == ["3.mp3", "2.mp3"]
+    restarted = Queue(tmp_path, generator)
+    detail = await restarted.history_detail("old")
+    assert detail == {"payload": generation_payload(BRIEF), "has_reference": False,
+                      "elapsed_seconds": 37, "duration_seconds": 97.2, "usage": None}
+    assert measured == ["3.mp3", "2.mp3"]
+    assert restarted.state()[-1]["status"] == "failed" and generator.submissions == []
+    assert (await restarted.history_detail("damaged"))["payload"] is None
+    assert await restarted.history_detail("removed") is None
+
+
 async def test_uncertain_ack_is_not_retried_and_unreachable_is_visible(tmp_path, monkeypatch):
     now = 1000.0
     monkeypatch.setattr(queue_module, "time", SimpleNamespace(time=lambda: now))
@@ -284,8 +335,8 @@ async def test_uncertain_ack_is_not_retried_and_unreachable_is_visible(tmp_path,
 
 async def test_unanswered_submission_reaches_reconciliation_without_a_second_post(tmp_path):
     class MissingAck(Generator):
-        async def submit(self, brief, clip):
-            self.submissions.append(brief)
+        async def submit_payload(self, payload, clip):
+            self.submissions.append(payload)
             await asyncio.Event().wait()
 
     generator = MissingAck()

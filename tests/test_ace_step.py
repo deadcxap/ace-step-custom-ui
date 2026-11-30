@@ -8,6 +8,7 @@ import httpx
 import pytest
 
 from app.clients.ace_step import AceError, AceStep, SubmissionUncertain
+from app.queue import _mp3_seconds
 
 
 BRIEF = {"style": "groove metal", "lyrics": "[Verse]\nПесня кота", "bpm": 115, "duration": 60}
@@ -119,6 +120,7 @@ async def test_flac_download_and_fixed_mp3_bitrate(tmp_path):
     dest = tmp_path / "track.mp3"
     async with httpx.AsyncClient(transport=httpx.MockTransport(server)) as http:
         await AceStep(http, "http://ace.test", "example").save_audio("/v1/audio?path=a.flac", dest)
+    assert _mp3_seconds(dest) == pytest.approx(0.25, abs=0.05)
     mp3 = dest.read_bytes()
     offset = 0
     if mp3.startswith(b"ID3"):

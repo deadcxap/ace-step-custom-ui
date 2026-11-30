@@ -30,6 +30,16 @@ remote ACE-Step server; the app is only the control panel.
 7. Keep the audio and history across logins and container restarts until the
    streamer deletes an individual result or explicitly clears the entire history.
    Clearing history removes the associated local files and preserves active orders.
+   Each history entry expands to show the approved lyrics with their original
+   section tags, the style prompt, the parameters used for submission and
+   whether a reference was attached. The player shows the selected song's
+   lyrics with stanza breaks and backing vocals, omitting bracketed directions.
+8. In history show wall time from submission until the MP3 is ready or the job
+   fails, and measure the track's playback length from the saved MP3. Show total
+   OpenRouter tokens and cost in USD for this draft, including regenerations
+   and retries. Use the amounts reported by OpenRouter. A missing amount is
+   unknown. Preserve a reported zero for free calls. Older results can use
+   their saved briefs, timestamps and MP3 files.
 
 In v1 the streamer can attach an audio reference to a draft. It can be a piece
 of music, an instrumental recording, or a voice. Follow the interaction in the

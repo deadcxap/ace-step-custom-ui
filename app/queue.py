@@ -3,11 +3,15 @@
 import asyncio
 import fcntl
 import json
+import math
 import shutil
 import sqlite3
 import time
 from contextlib import contextmanager
 from pathlib import Path
+
+from mutagen import MutagenError
+from mutagen.mp3 import MPEGInfo
 
 from app.clients.ace_step import AceError, AceStep, SubmissionUncertain, generation_payload
 
@@ -16,6 +20,15 @@ ACTIVE = "('running', 'timed_out', 'finishing')"
 TIMEOUT = "Генерация длится больше 3 минут. Проверьте ACE-Step. Следующая заявка ждёт."
 EXPIRED = "Генерация превысила лимит в 3 минуты."
 LOST = "Нет подтверждения отправки. Проверяем, свободен ли генератор."
+
+
+def _mp3_seconds(path: Path) -> float | None:
+    try:
+        with path.open("rb") as stream:
+            duration = MPEGInfo(stream).length
+    except (OSError, MutagenError, ValueError):
+        return None
+    return duration if math.isfinite(duration) and duration > 0 else None
 
 
 class Queue:
@@ -37,13 +50,29 @@ class Queue:
                     request TEXT NOT NULL, brief TEXT NOT NULL, clip TEXT,
                     status TEXT NOT NULL, stage TEXT NOT NULL, error TEXT, progress INTEGER,
                     created_at REAL NOT NULL, submitted_at REAL, ready_at REAL, last_update REAL,
-                    remote_id TEXT, audio_route TEXT, idle_since REAL, status_since REAL
+                    remote_id TEXT, audio_route TEXT, idle_since REAL, status_since REAL,
+                    payload TEXT, usage TEXT, duration_seconds REAL
                 )
             """)
-            if "status_since" not in {column["name"] for column in db.execute("PRAGMA table_info(jobs)")}:
+            columns = {column["name"] for column in db.execute("PRAGMA table_info(jobs)")}
+            if "status_since" not in columns:
                 db.execute("ALTER TABLE jobs ADD COLUMN status_since REAL")
                 db.execute(f"""UPDATE jobs SET status_since=COALESCE(last_update, submitted_at, created_at)
                                WHERE status IN {ACTIVE}""")
+            if "payload" not in columns:
+                db.execute("ALTER TABLE jobs ADD COLUMN payload TEXT")
+                # Earlier releases sent these fields directly from the approved brief.
+                for row in db.execute("SELECT seq, brief FROM jobs WHERE status != 'removed'"):
+                    try:
+                        payload = generation_payload(json.loads(row["brief"]))
+                    except (TypeError, ValueError):
+                        continue
+                    db.execute("UPDATE jobs SET payload=? WHERE seq=?",
+                               (json.dumps(payload, ensure_ascii=False), row["seq"]))
+            if "usage" not in columns:
+                db.execute("ALTER TABLE jobs ADD COLUMN usage TEXT")
+            if "duration_seconds" not in columns:
+                db.execute("ALTER TABLE jobs ADD COLUMN duration_seconds REAL")
             db.execute(f"CREATE UNIQUE INDEX IF NOT EXISTS single_active ON jobs((1)) WHERE status IN {ACTIVE}")
 
     @contextmanager
@@ -56,16 +85,19 @@ class Queue:
         finally:
             db.close()
 
-    def enqueue(self, draft_id: str, request: str, brief: dict, reference: Path | None = None) -> str:
+    def enqueue(self, draft_id: str, request: str, brief: dict, reference: Path | None = None,
+                *, usage: dict | None = None) -> str:
         with self._db() as db:
             db.execute("BEGIN IMMEDIATE")
             if db.execute("SELECT 1 FROM jobs WHERE id=?", (draft_id,)).fetchone():
                 return draft_id
-            generation_payload(brief)
+            payload = generation_payload(brief)
             row = db.execute("""
-                INSERT INTO jobs(id, request, brief, created_at, status, stage)
-                VALUES (?, ?, ?, ?, 'queued', 'В очереди')
-            """, (draft_id, request, json.dumps(brief, ensure_ascii=False), time.time()))
+                INSERT INTO jobs(id, request, brief, payload, usage, created_at, status, stage)
+                VALUES (?, ?, ?, ?, ?, ?, 'queued', 'В очереди')
+            """, (draft_id, request, json.dumps(brief, ensure_ascii=False),
+                  json.dumps(payload, ensure_ascii=False), json.dumps(usage) if usage is not None else None,
+                  time.time()))
             if reference is not None:
                 suffix = reference.suffix.lower()
                 if not (suffix[1:].isalnum() and len(suffix) <= 8):
@@ -79,11 +111,21 @@ class Queue:
                 db.execute("UPDATE jobs SET clip=? WHERE id=?", (clip.name, draft_id))
         return draft_id
 
+    @staticmethod
+    def _metrics(row: sqlite3.Row) -> dict:
+        finished = row["status_since"] if row["status"] == "failed" else row["ready_at"]
+        started = row["submitted_at"]
+        return {
+            "elapsed_seconds": max(0, finished - started) if finished is not None and started is not None else None,
+            "duration_seconds": row["duration_seconds"],
+            "usage": json.loads(row["usage"]) if row["usage"] is not None else None,
+        }
+
     def state(self) -> list[dict]:
         with self._db() as db:
             rows = db.execute("""
                 SELECT id, request, status, stage, error, progress, created_at, ready_at,
-                       last_update, status_since, submitted_at
+                       last_update, status_since, submitted_at, duration_seconds, usage
                 FROM jobs WHERE status != 'removed' ORDER BY seq
             """).fetchall()
         jobs = []
@@ -91,6 +133,7 @@ class Queue:
         now = time.time()
         for row in rows:
             job = dict(row)
+            job.update(self._metrics(row))
             since = job.pop("status_since")
             submitted = job.pop("submitted_at")
             if job["status"] in {"running", "timed_out"} and submitted is not None:
@@ -112,6 +155,38 @@ class Queue:
             job["deletable"] = job["status"] in {"ready", "failed"}
             jobs.append(job)
         return jobs
+
+    def _measure_stored_track(self, seq: int) -> None:
+        with self._db() as db:
+            missing = db.execute("SELECT 1 FROM jobs WHERE seq=? AND status='ready' AND duration_seconds IS NULL",
+                                 (seq,)).fetchone()
+        if not missing:
+            return
+        seconds = _mp3_seconds(self.tracks / f"{seq}.mp3")
+        if seconds is not None:
+            with self._db() as db:
+                db.execute("UPDATE jobs SET duration_seconds=? WHERE seq=? AND status='ready' AND duration_seconds IS NULL",
+                           (seconds, seq))
+
+    async def history_detail(self, job_id: str) -> dict | None:
+        with self._db() as db:
+            row = db.execute("""
+                SELECT seq, payload, clip, status, ready_at, status_since, submitted_at, duration_seconds, usage
+                FROM jobs WHERE id=? AND status IN ('ready','failed')
+            """, (job_id,)).fetchone()
+        if row is None:
+            return None
+        detail = self._metrics(row)
+        if row["status"] == "ready" and detail["duration_seconds"] is None:
+            await asyncio.to_thread(self._measure_stored_track, row["seq"])
+            with self._db() as db:
+                current = db.execute("SELECT duration_seconds FROM jobs WHERE seq=? AND status='ready'",
+                                     (row["seq"],)).fetchone()
+            if current is None:
+                return None
+            detail["duration_seconds"] = current["duration_seconds"]
+        payload = json.loads(row["payload"]) if row["payload"] is not None else None
+        return {**detail, "payload": payload, "has_reference": row["clip"] is not None}
 
     def media(self, job_id: str) -> Path | None:
         with self._db() as db:
@@ -145,7 +220,8 @@ class Queue:
             # Keep only a tombstone so a delayed second approval cannot resubmit.
             db.execute(f"""
                 UPDATE jobs SET status='removed', request='', brief='', stage='', remote_id=NULL,
-                    audio_route=NULL, error=NULL WHERE {filters}
+                    audio_route=NULL, error=NULL, payload=NULL, usage=NULL, duration_seconds=NULL, clip=NULL
+                    WHERE {filters}
             """, params)
         for row in rows:
             self._delete_files(row)
@@ -193,11 +269,12 @@ class Queue:
         with self._db() as db:
             db.execute(f"UPDATE jobs SET {assignments} WHERE seq=?", (*values.values(), row["seq"]))
 
-    def _ended(self, row: sqlite3.Row, error: str | None = None) -> None:
+    def _ended(self, row: sqlite3.Row, error: str | None = None, *, duration_seconds: float | None = None) -> None:
         now = time.time()
         self._update(row, status="failed" if error else "ready",
                      stage="Ошибка" if error else "Готово", progress=None if error else 100,
-                     error=error, ready_at=None if error else now, audio_route=None, remote_id=None)
+                     error=error, ready_at=None if error else now, audio_route=None, remote_id=None,
+                     duration_seconds=duration_seconds)
         if row["clip"]:
             (self.clips / row["clip"]).unlink(missing_ok=True)
 
@@ -252,9 +329,11 @@ class Queue:
             return
         if fresh:
             try:
+                if row["payload"] is None:
+                    raise AceError("Не удалось восстановить параметры сохранённой заявки.")
                 clip = self.clips / row["clip"] if row["clip"] else None
                 async with asyncio.timeout(self.deadline):
-                    remote_id = await self.ace.submit(json.loads(row["brief"]), clip)
+                    remote_id = await self.ace.submit_payload(json.loads(row["payload"]), clip)
                 self._update(row, remote_id=remote_id, stage="Задание принято", last_update=time.time())
             except TimeoutError:
                 # The POST may have reached ACE. Keep the slot until it is confirmed idle.
@@ -269,7 +348,8 @@ class Queue:
             try:
                 if not destination.is_file():
                     await self.ace.save_audio(row["audio_route"], destination)
-                self._ended(row)
+                seconds = await asyncio.to_thread(_mp3_seconds, destination)
+                self._ended(row, duration_seconds=seconds)
             except (AceError, OSError, TimeoutError) as exc:
                 error = str(exc) if isinstance(exc, AceError) else "Не удалось сохранить трек."
                 self._ended(row, error)
@@ -286,6 +366,13 @@ class Queue:
                 except BlockingIOError:
                     await asyncio.sleep(self.poll_interval)
             self._recover_files()
+            with self._db() as db:
+                missing_durations = [r[0] for r in db.execute(
+                    "SELECT seq FROM jobs WHERE status='ready' AND duration_seconds IS NULL ORDER BY seq"
+                )]
+            # Fill older tracks newest first, one header between normal queue ticks.
             while True:
                 await self._step()
+                if missing_durations:
+                    await asyncio.to_thread(self._measure_stored_track, missing_durations.pop())
                 await asyncio.sleep(self.poll_interval)
