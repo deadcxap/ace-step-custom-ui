@@ -44,6 +44,8 @@
   const genre = document.getElementById("style-genre");
   const subgenre = document.getElementById("style-subgenre");
   const style = document.getElementById("brief-style");
+  const tempo = document.getElementById("brief-bpm");
+  const meter = document.getElementById("brief-time");
   const undo = document.getElementById("undo-style");
   let groups;
   let previousStyle;
@@ -55,7 +57,7 @@
   function fillSubgenres() {
     const group = groups[genre.selectedIndex];
     document.getElementById("genre-name").textContent = group.name;
-    subgenre.replaceChildren(...group.presets.map(([name, prompt]) => new Option(name, prompt)));
+    subgenre.replaceChildren(...group.presets.map(preset => new Option(preset.name, preset.prompt)));
     showSubgenreName();
   }
 
@@ -68,9 +70,13 @@
     fillSubgenres();
   }
 
-  function changeStyle(value) {
-    style.value = value;
-    style.dispatchEvent(new Event("input", {bubbles: true}));
+  function changeStyle({prompt, bpm, time}) {
+    style.value = prompt;
+    tempo.value = bpm;
+    meter.value = time;
+    for (const field of [style, tempo, meter]) {
+      field.dispatchEvent(new Event("input", {bubbles: true}));
+    }
   }
 
   // Browsing the two menus doesn't edit the draft. Only applying or undoing a preset does.
@@ -78,9 +84,10 @@
   genre.addEventListener("change", fillSubgenres);
   subgenre.addEventListener("change", showSubgenreName);
   document.getElementById("apply-style").addEventListener("click", () => {
-    if (style.value === subgenre.value) return;
-    previousStyle = style.value;
-    changeStyle(subgenre.value);
+    const preset = groups[genre.selectedIndex].presets[subgenre.selectedIndex];
+    if (style.value === preset.prompt && tempo.value === String(preset.bpm) && meter.value === preset.time) return;
+    previousStyle = {prompt: style.value, bpm: tempo.value, time: meter.value};
+    changeStyle(preset);
     undo.hidden = false;
   });
   undo.addEventListener("click", () => {
