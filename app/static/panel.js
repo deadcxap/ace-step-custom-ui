@@ -125,7 +125,10 @@ const historyDetails = new Map();
 
 const encoded = (id) => encodeURIComponent(id);
 const draftPath = (id) => "/api/drafts/" + encoded(id);
-const lyricReview = createLyricReview((id, lyrics, revision) => api(draftPath(id) + "/review", "POST", {lyrics, revision}));
+const lyricReview = createLyricReview(
+  (id, lyrics, revision) => api(draftPath(id) + "/review", "POST", {lyrics, revision}),
+  () => draftWrite,
+);
 const historyPath = (id) => "/api/history/" + encoded(id);
 const audioPath = (id) => "/api/audio/" + encoded(id);
 const refPath = (id) => "/api/references/" + encoded(id) + "/audio";

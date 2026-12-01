@@ -76,6 +76,49 @@ async def test_review_marks_exact_occurrence_and_keeps_generation_manual(studio,
     assert len(upstream.reviews) == 4
 
 
+async def test_reopened_flagged_draft_is_reviewed_once_while_a_previous_edit_is_saving(studio, upstream):
+    words = studio.locator("#brief-lyrics")
+    field = studio.locator("#lyrics-field")
+    upstream.review_findings = [{"line": 2, "quote": "Кот", "occurrence": 1,
+                                 "basis": "streamer", "reason": "Проверьте контекст строки."}]
+    await studio.locator("#request").fill("Песня с замечанием")
+    await studio.locator("#create-draft").click()
+    await pw.expect(field).to_have_attribute("data-review", "flagged")
+    await studio.reload()
+    await pw.expect(field).to_have_attribute("data-review", "flagged")
+    original = await words.input_value()
+
+    pending = asyncio.Event()
+    release = asyncio.Event()
+    intermediate = "Первая редакция"
+    final = "Слова без предупреждений"
+
+    async def hold_saved_revision(route):
+        if route.request.method == "PUT" and route.request.post_data_json["brief"]["lyrics"] == intermediate:
+            response = await route.fetch()
+            pending.set()
+            await release.wait()
+            await route.fulfill(response=response)
+        else:
+            await route.continue_()
+
+    await studio.route("**/api/drafts/*", hold_saved_revision)
+    upstream.review_findings = []
+    try:
+        await words.fill(intermediate)
+        await asyncio.wait_for(pending.wait(), 5)
+        await words.fill(final)
+        await studio.locator("#review-lyrics").click()
+    finally:
+        release.set()
+    await pw.expect(field).to_have_attribute("data-review", "clean")
+    await pw.expect(studio.locator("#save-status")).to_have_text("Сохранено")
+    await studio.reload()
+    await pw.expect(words).to_have_value(final)
+    await pw.expect(field).to_have_attribute("data-review", "clean")
+    assert upstream.reviews == [original, final]
+
+
 async def test_an_outdated_review_cannot_repaint_changed_words(studio, upstream):
     page = studio
     words = page.locator("#brief-lyrics")

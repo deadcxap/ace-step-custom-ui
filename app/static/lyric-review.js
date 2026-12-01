@@ -1,6 +1,6 @@
 "use strict";
 
-function createLyricReview(checkLyrics) {
+function createLyricReview(checkLyrics, waitForDraftWrites) {
   const field = document.getElementById("lyrics-field");
   const editor = document.getElementById("brief-lyrics");
   const highlights = document.getElementById("lyric-highlights");
@@ -162,6 +162,9 @@ function createLyricReview(checkLyrics) {
     waitingForServer = false;
     show("pending", "Проверяем текст перед отправкой в очередь…");
     try {
+      // Earlier autosaves must finish before this review uses their revision.
+      await waitForDraftWrites();
+      if (current !== revision || lyrics !== editor.value) return;
       const result = await checkLyrics(draftId, lyrics, savedRevision);
       if (current === revision && lyrics === editor.value) display(result);
     } catch (error) {
