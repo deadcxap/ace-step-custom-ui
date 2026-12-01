@@ -13,20 +13,32 @@ async def test_review_marks_exact_occurrence_and_keeps_generation_manual(studio,
     words = page.locator("#brief-lyrics")
     status = page.locator("#lyric-review-status")
     field = page.locator("#lyrics-field")
-    retry = page.get_by_role("button", name="Проверить ещё раз")
+    retry = page.locator("#review-lyrics")
     await page.locator("#request").fill("Тестовая песня")
     await page.locator("#create-draft").click()
     await pw.expect(status).to_have_text("Рисков в тексте не найдено")
     assert len(upstream.reviews) == 1
+    clean_border = await words.evaluate("e => getComputedStyle(e).borderTopColor")
 
     line = "Снова строка 🎷 и снова строка"
     song = "\n".join(["[Verse]", line, *["Тихий припев повторяется и снова звучит. " * 3] * 8, "[Chorus]", line])
     finding = {"line": 12, "quote": "строка", "occurrence": 2, "basis": "streamer",
                "reason": "В этой строке указано имя зрителя."}
     upstream.review_findings = [finding]
+    await words.fill("Промежуточный текст")
+    await words.fill("Ещё одна правка")
     await words.fill(song)
+    await pw.expect(page.locator("#save-status")).to_have_text("Сохранено")
+    # Leave the editor idle longer than the former 900 ms review timer.
+    await asyncio.sleep(1.1)
     await pw.expect(field).to_have_attribute("data-review", "changed")
-    await pw.expect(approve).to_be_disabled()
+    await pw.expect(status).to_have_text("Внесены изменения.")
+    await pw.expect(retry).to_have_text("Проверить ещё раз?")
+    neutral_border = await page.locator("#brief-style").evaluate("e => getComputedStyle(e).borderTopColor")
+    assert await words.evaluate("e => getComputedStyle(e).borderTopColor") not in {neutral_border, clean_border}
+    await pw.expect(approve).to_be_enabled()
+    assert len(upstream.reviews) == 1
+    await retry.click()
     await pw.expect(field).to_have_attribute("data-review", "flagged")
     assert upstream.reviews[-1] == song and len(upstream.reviews) == 2
     mark = page.get_by_role("button", name="Замечание к строке 12 · строка")
@@ -57,9 +69,11 @@ async def test_review_marks_exact_occurrence_and_keeps_generation_manual(studio,
     await retry.click()
     await pw.expect(status).to_have_text("Рисков в тексте не найдено")
     assert not upstream.submissions
+    await words.fill("Последняя редакция прямо перед отправкой")
     await approve.click()
     await pw.expect(page.locator("#draft-panel")).to_be_hidden()
     await pw.expect(page.locator(".history-row")).to_have_count(1)
+    assert len(upstream.reviews) == 4
 
 
 async def test_an_outdated_review_cannot_repaint_changed_words(studio, upstream):
@@ -88,6 +102,7 @@ async def test_an_outdated_review_cannot_repaint_changed_words(studio, upstream)
     await page.route("**/api/drafts/*/review", delayed)
     try:
         await words.fill("Первая строка")
+        await page.locator("#review-lyrics").click()
         await asyncio.wait_for(first.wait(), 5)
         await page.locator("#brief-bpm").press("Enter")
         await page.locator("#brief-form").evaluate("form => form.requestSubmit()")
@@ -95,9 +110,13 @@ async def test_an_outdated_review_cannot_repaint_changed_words(studio, upstream)
         assert not upstream.submissions
         await words.fill("Вторая строка")
         await pw.expect(field).to_have_attribute("data-review", "changed")
-        await pw.expect(field).to_have_attribute("data-review", "clean")
         async with page.expect_response(lambda r: r.request.method == "POST" and r.url.endswith("/review")):
             release.set()
+        await pw.expect(page.locator("#save-status")).to_have_text("Сохранено")
+        await pw.expect(field).to_have_attribute("data-review", "changed")
+        await pw.expect(page.locator(".lyric-fragment")).to_have_count(0)
+        assert requests == ["Первая строка"]
+        await page.locator("#review-lyrics").click()
         await pw.expect(field).to_have_attribute("data-review", "clean")
         await pw.expect(page.locator(".lyric-fragment")).to_have_count(0)
         assert requests == ["Первая строка", "Вторая строка"]
@@ -127,6 +146,12 @@ async def test_switching_drafts_only_restores_a_review_of_the_saved_words(studio
     await picker.select_option(label="Вторая песня")
     await pw.expect(words).to_have_value(lyrics)
     await pw.expect(field).to_have_attribute("data-review", "changed")
+    await page.reload()
+    await pw.expect(words).to_have_value(lyrics)
+    await asyncio.sleep(1.1)
+    await pw.expect(field).to_have_attribute("data-review", "changed")
+    assert len(upstream.reviews) == 2
+    await page.locator("#review-lyrics").click()
     await pw.expect(field).to_have_attribute("data-review", "flagged")
     mark = page.get_by_role("button", name="Замечание к строке 1 · слова")
     await pw.expect(mark).to_be_visible()

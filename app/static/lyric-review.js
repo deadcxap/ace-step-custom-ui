@@ -11,7 +11,6 @@ function createLyricReview(checkLyrics) {
   let draftId = null;
   let savedRevision;
   let revision = 0;
-  let debounce;
   let waitingForServer = false;
   let anchor = null;
 
@@ -142,8 +141,9 @@ function createLyricReview(checkLyrics) {
     }
     field.dataset.review = status;
     statusText.textContent = text;
+    retry.textContent = status === "changed" ? "Проверить ещё раз?" : "Проверить ещё раз";
     retry.disabled = status === "pending" || !editor.value.trim();
-    approve.disabled = Boolean(draftId && !editor.disabled && editor.value.trim() && ["changed", "pending"].includes(status));
+    approve.disabled = status === "pending";
   }
   function display(result) {
     waitingForServer = result?.status === "pending";
@@ -156,7 +156,6 @@ function createLyricReview(checkLyrics) {
     }
   }
   async function check() {
-    clearTimeout(debounce);
     if (!draftId || editor.disabled || !editor.value.trim()) return;
     const current = ++revision;
     const lyrics = editor.value;
@@ -172,20 +171,17 @@ function createLyricReview(checkLyrics) {
   function changed() {
     revision++;
     waitingForServer = false;
-    clearTimeout(debounce);
     if (!draftId || editor.disabled || !editor.value.trim()) {
       show("empty", editor.disabled ? "" : "Введите текст для проверки.");
       return;
     }
-    show("changed", "Текст изменился. Проверим после паузы в наборе.");
-    debounce = setTimeout(check, 900);
+    show("changed", "Внесены изменения.");
   }
   editor.addEventListener("input", changed);
   retry.addEventListener("click", check);
 
   return {
     open(draft) {
-      clearTimeout(debounce);
       revision++;
       draftId = draft?.id || null;
       savedRevision = draft?.revision;
@@ -203,8 +199,7 @@ function createLyricReview(checkLyrics) {
       if (draft.brief.lyrics === editor.value) savedRevision = draft.revision;
       if (!waitingForServer) return;
       if (draft.brief.lyrics !== editor.value || !draft.review) {
-        waitingForServer = false;
-        show("changed", "Сохранённый черновик изменился. Проверьте открытый текст ещё раз.");
+        changed();
       } else if (draft.review.status !== "pending" || field.dataset.review === "error") {
         display(draft.review);
       }

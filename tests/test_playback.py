@@ -225,9 +225,9 @@ async def test_history_and_player_share_approved_lyrics_across_track_changes(stu
         await pw.expect(display).to_have_text("Песня льётся")
         await pw.expect(first.locator(".history-content")).to_contain_text("vocal_language")
         await pw.expect(first.locator(".history-metrics")).to_contain_text("Трек 0:02")
-        # The draft, original lyric review and review after the edit are billed together.
-        await pw.expect(first.locator(".history-metrics")).to_contain_text("Токены OpenRouter — 260")
-        await pw.expect(first.locator(".history-metrics")).to_contain_text("Стоимость — 0,0014")
+        # Only the draft and its initial lyric review were requested.
+        await pw.expect(first.locator(".history-metrics")).to_contain_text("Токены OpenRouter — 230")
+        await pw.expect(first.locator(".history-metrics")).to_contain_text("Стоимость — 0,0013")
         await first.get_by_role("button", name="Слушать").click()
         await pw.expect(page.locator("#player-title")).to_have_text("Авторский текст")
         assert await display.text_content() == "Лапы в руки (пора)\n\nВместе!"

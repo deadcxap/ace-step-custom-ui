@@ -64,18 +64,10 @@ class DraftReviews:
             result = {"status": "error", "findings": [], "detail": detail}
         return result if store.finish_review(key, ticket, result, charges) else None
 
-    async def before_approval(self, store, key, brief):
-        if brief["instrumental"]:
-            if current := self.active.get(key):
-                await asyncio.shield(current[1])
-            return True
-
-        lyrics = brief["lyrics"]
-        record = store.review_record(key)
-        if record and record["hash"] == lyrics_hash(lyrics) and record["result"]["status"] != "pending":
-            return True
-        task = self.start(store, key, lyrics)
-        return task is not None and await asyncio.shield(task) is not None
+    async def wait_for_active(self, key):
+        # Account for an already requested review before the draft moves to history.
+        if current := self.active.get(key):
+            await asyncio.shield(current[1])
 
     async def close(self):
         for task in self.tasks:

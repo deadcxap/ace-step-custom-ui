@@ -321,8 +321,7 @@ def attach_routes(app: FastAPI):
             approved = payload.brief.model_dump()
             if approved["instrumental"]:
                 approved["lyrics"] = ""
-            if not await state.reviews.before_approval(studio.store, key, approved):
-                raise HTTPException(409, "Черновик изменился во время проверки.")
+            await state.reviews.wait_for_active(key)
             latest = draft_or_404(studio, key)
             if latest["revision"] != draft["revision"]:
                 raise HTTPException(409, "Черновик изменился во время проверки. Откройте его снова.")

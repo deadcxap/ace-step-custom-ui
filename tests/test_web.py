@@ -248,8 +248,8 @@ def test_approval_freezes_clip_fifo_and_history(tmp_path):
         assert client.delete(f"/api/history/{first['id']}").status_code == 400
         upstream.held_tasks.remove(1)
         first_job, _ = jobs_matching(client, lambda jobs: jobs[0]["status"] == "ready" and jobs[1]["status"] == "running")
-        # Three draft requests and lyric checks for the original, regeneration and final edit.
-        assert first_job["usage"] == {"total_tokens": 690, "cost_usd": "0.0039"}
+        # Three draft requests and two initial lyric checks for the generated texts.
+        assert first_job["usage"] == {"total_tokens": 660, "cost_usd": "0.0038"}
         assert first_job["elapsed_seconds"] >= 0
         assert first_job["duration_seconds"] == pytest.approx(2, abs=0.1)
         assert "payload" not in first_job and lyrics not in str(first_job)
@@ -361,7 +361,7 @@ def test_failed_variants_preserve_or_report_the_original_reference(tmp_path, mon
         jobs_matching(client, lambda jobs: jobs and jobs[0]["progress"] is not None)
         assert upstream.submissions[0]["reference_audio"] == clip.read_bytes()
         assert upstream.submissions[0]["lyrics"] == changed["lyrics"]
-        assert client.get(f"/api/history/{legacy['id']}").json()["usage"] == {"total_tokens": 60, "cost_usd": "0.0002"}
+        assert client.get(f"/api/history/{legacy['id']}").json()["usage"] == {"total_tokens": 30, "cost_usd": "0.0001"}
 
 
 async def test_approval_in_another_tab_includes_inflight_regeneration(tmp_path, monkeypatch):

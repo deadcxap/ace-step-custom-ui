@@ -186,38 +186,18 @@ async def test_late_review_cannot_restore_findings_after_edit(tmp_path, upstream
             assert not upstream.submissions
 
 
-async def test_direct_approval_waits_for_review_of_exact_submitted_words(tmp_path, upstream, monkeypatch):
+async def test_direct_approval_keeps_the_final_edit_without_another_review(tmp_path, upstream):
     upstream.held_tasks.add(1)
-    async with signed_in(tmp_path, upstream) as (app, client):
+    async with signed_in(tmp_path, upstream) as (_, client):
         song = await make_draft(client, "Жду финальную редакцию")
         key = song["id"]
-        await wait_review(client, key, "clean")
+        original = await wait_review(client, key, "clean")
         edited = {**song["brief"], "lyrics": "[Verse]\nКот проспал новую репетицию"}
-        upstream.review_findings = [FINDING]
-        started, release = asyncio.Event(), asyncio.Event()
-        review = app.state.runtime.review_client.review_lyrics
-
-        async def hold_approval_review(lyrics, **kwargs):
-            assert lyrics == edited["lyrics"]
-            started.set()
-            await release.wait()
-            return await review(lyrics, **kwargs)
-
-        monkeypatch.setattr(app.state.runtime.review_client, "review_lyrics", hold_approval_review)
-        async with asyncio.timeout(5):
-            approval = asyncio.create_task(client.post(f"/api/drafts/{key}/approve", json={"brief": edited}))
-            try:
-                await started.wait()
-                assert (await client.get("/api/state")).json()["jobs"] == []
-                assert not upstream.submissions
-            finally:
-                release.set()
-                response = await approval
-        assert response.is_success
+        (await client.post(f"/api/drafts/{key}/approve", json={"brief": edited})).raise_for_status()
         saved = (await client.get("/api/history/" + key)).raise_for_status().json()
         assert saved["payload"]["lyrics"] == edited["lyrics"]
-        assert saved["usage"] == {"total_tokens": 260, "cost_usd": "0.0014"}
-        assert upstream.reviews == [song["brief"]["lyrics"], edited["lyrics"]]
+        assert saved["usage"] == original["usage"]
+        assert upstream.reviews == [song["brief"]["lyrics"]]
 
 
 async def test_approval_preserves_style_changed_in_another_tab_while_reviewing(tmp_path, upstream, monkeypatch):
@@ -228,32 +208,42 @@ async def test_approval_preserves_style_changed_in_another_tab_while_reviewing(t
         await wait_review(client, key, "clean")
         words = {**song["brief"], "lyrics": "Мы переписали этот припев"}
         (await client.put(path, json={"brief": words})).raise_for_status()
-        started, release = asyncio.Event(), asyncio.Event()
+        started, release, approval_waiting = asyncio.Event(), asyncio.Event(), asyncio.Event()
         review = app.state.runtime.review_client.review_lyrics
+        wait_for_active = app.state.reviews.wait_for_active
 
         async def hold_review(lyrics, **kwargs):
             started.set()
             await release.wait()
             return await review(lyrics, **kwargs)
 
+        async def wait_on_approval(key):
+            approval_waiting.set()
+            await wait_for_active(key)
+
         monkeypatch.setattr(app.state.runtime.review_client, "review_lyrics", hold_review)
+        monkeypatch.setattr(app.state.reviews, "wait_for_active", wait_on_approval)
         async with (
             asyncio.timeout(5),
             httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://panel.test",
                               cookies=client.cookies) as second_tab,
         ):
+            manual = asyncio.create_task(client.post(path + "/review", json={"lyrics": words["lyrics"]}))
+            await started.wait()
             approval = asyncio.create_task(client.post(path + "/approve", json={"brief": words}))
             try:
-                await started.wait()
+                await approval_waiting.wait()
                 restyled = {**words, "style": "slow jazz waltz with upright bass"}
                 (await second_tab.put(path, json={"brief": restyled})).raise_for_status()
             finally:
                 release.set()
                 response = await approval
+                (await manual).raise_for_status()
         assert response.status_code == 409
         state = (await client.get("/api/state")).raise_for_status().json()
         assert state["drafts"][0]["brief"] == restyled
         assert state["drafts"][0]["usage"] == {"total_tokens": 260, "cost_usd": "0.0014"}
+        assert upstream.reviews == [song["brief"]["lyrics"], words["lyrics"]]
         assert not state["jobs"] and not upstream.submissions
 
 
