@@ -11,13 +11,14 @@ from fastapi import Depends, FastAPI, File, Form, HTTPException, Request, Upload
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, RedirectResponse
 from fastapi.templating import Jinja2Templates
-from pydantic import BaseModel, StrictBool
+from pydantic import BaseModel, Field, StrictBool
 from starlette.types import Receive, Scope, Send
 
 from app.accounts import attach_account_routes
 from app.briefs import Brief, EditableBrief, Lyrics
 from app.clients.openrouter import OpenRouterError
 from app.login_throttle import LoginThrottle
+from app.lyric_review import LyricEdit
 from app.references import References
 from app.sources.manual import ManualRequest
 from app.storage import AccountConflict, SESSION_SECONDS, SessionExpired, StudioStorage
@@ -54,6 +55,10 @@ class DraftEdit(BaseModel):
 
 class DraftApproval(DraftEdit):
     brief: Brief
+
+
+class DraftAutosave(DraftEdit):
+    review_edits: list[LyricEdit] | None = Field(default=None, max_length=256)
 
 
 class DraftRegeneration(BaseModel):
@@ -303,9 +308,10 @@ def attach_routes(app: FastAPI):
         return result
 
     @app.put("/api/drafts/{key}")
-    async def update(studio: SignedInStudio, key: str, payload: DraftEdit):
+    async def update(studio: SignedInStudio, key: str, payload: DraftAutosave):
         selected_reference(studio, payload.reference_id)
-        draft = studio.store.update_draft(key, payload.brief.model_dump(), payload.reference_id)
+        draft = studio.store.update_draft(key, payload.brief.model_dump(), payload.reference_id,
+                                         review_edits=payload.review_edits)
         if draft is None:
             raise HTTPException(404, "Черновик уже закрыт.")
         return draft

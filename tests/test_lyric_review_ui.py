@@ -201,3 +201,88 @@ async def test_switching_drafts_only_restores_a_review_of_the_saved_words(studio
     await page.reload()
     await pw.expect(mark).to_be_visible()
     assert upstream.reviews.count(lyrics) == 1
+
+
+async def test_edit_preserves_untouched_review_marks_and_their_reasons(studio, upstream):
+    song = "🎷 [Verse]\nэхо эхо\nТихий мост\nэхо"
+    words = studio.locator("#brief-lyrics")
+    field = studio.locator("#lyrics-field")
+    await studio.locator("#request").fill("Песня с тремя замечаниями")
+    await studio.locator("#create-draft").click()
+    await pw.expect(field).to_have_attribute("data-review", "clean")
+
+    await words.fill(song)
+    await pw.expect(studio.locator("#save-status")).to_have_text("Сохранено")
+    finding = {"source": "B", "quote": "эхо", "scope": "one", "before": "", "after": "", "basis": "twitch"}
+    upstream.review_findings = [
+        {**finding, "after": " эхо", "reason": "Замечание к первому слову."},
+        {**finding, "before": "эхо ", "reason": "Замечание ко второму слову."},
+        {**finding, "source": "D", "reason": "Замечание к финалу."},
+    ]
+    await studio.locator("#review-lyrics").click()
+    marks = studio.locator(".lyric-fragment")
+    await pw.expect(marks).to_have_count(3)
+
+    # Deleting either "эхо " or " эхо" produces identical text but leaves a different finding.
+    await words.focus()
+    await words.evaluate("""e => {
+        const start = e.value.indexOf('эхо ');
+        e.setSelectionRange(start, start + 'эхо '.length);
+    }""")
+    await words.press("Backspace")
+    await pw.expect(marks).to_have_count(2)
+    await words.press("Control+Home")
+    await studio.keyboard.insert_text("🎸 Вступление\n")
+    await pw.expect(field).to_have_attribute("data-review", "changed")
+    await pw.expect(studio.get_by_role("button", name="Замечание к строке 3 · эхо", exact=True)).to_be_visible()
+    await pw.expect(studio.get_by_role("button", name="Замечание к строке 5 · эхо", exact=True)).to_be_visible()
+    await pw.expect(studio.locator("#save-status")).to_have_text("Сохранено")
+    assert len(upstream.reviews) == 2
+
+    # A new tab restores the saved draft without borrowing this editor's in-memory positions.
+    reopened = await studio.context.browser.new_page(storage_state=await studio.context.storage_state())
+    try:
+        await reopened.goto(studio.url)
+        saved = reopened.locator("#brief-lyrics")
+        expected = "🎸 Вступление\n🎷 [Verse]\nэхо\nТихий мост\nэхо"
+        await pw.expect(saved).to_have_value(expected)
+        await pw.expect(reopened.locator("#lyrics-field")).to_have_attribute("data-review", "changed")
+        await pw.expect(reopened.locator(".lyric-fragment")).to_have_count(2)
+        await saved.evaluate("e => e.scrollIntoView({block: 'center'})")
+        await reopened.evaluate("() => new Promise(requestAnimationFrame)")
+        comment = reopened.get_by_role("region", name="Причина замечания")
+        for line, reason in [(3, "Замечание ко второму слову."), (5, "Замечание к финалу.")]:
+            await reopened.get_by_role("button", name=f"Замечание к строке {line} · эхо", exact=True).click()
+            await pw.expect(comment).to_contain_text(reason)
+            await comment.get_by_role("button", name="Исправить фрагмент").click()
+            assert await saved.evaluate(r"""(e, line) => {
+                const start = e.value.split('\n').slice(0, line - 1).join('\n').length + 1;
+                return e.selectionStart === start && e.selectionEnd === start + 'эхо'.length;
+            }""", line)
+        # Keep this edit local until the reload so it also exercises the tab's unsaved draft.
+        async def hold_autosave(route):
+            if route.request.method == "PUT":
+                await route.abort()
+            else:
+                await route.continue_()
+
+        await reopened.route("**/api/drafts/*", hold_autosave)
+        await saved.evaluate("e => e.setSelectionRange(e.selectionStart + 1, e.selectionStart + 1)")
+        await reopened.keyboard.insert_text("й")
+        await pw.expect(reopened.locator(".lyric-fragment")).to_have_count(1)
+        edited = expected.removesuffix("эхо") + "эйхо"
+        await reopened.reload()
+        await pw.expect(saved).to_have_value(edited)
+        remaining = reopened.get_by_role("button", name="Замечание к строке 3 · эхо", exact=True)
+        await pw.expect(remaining).to_be_visible()
+        await pw.expect(reopened.locator(".lyric-fragment")).to_have_count(1)
+        await reopened.unroute("**/api/drafts/*", hold_autosave)
+        assert len(upstream.reviews) == 2
+        upstream.review_findings = []
+        await reopened.locator("#review-lyrics").click()
+        await pw.expect(reopened.locator("#lyrics-field")).to_have_attribute("data-review", "clean")
+        await pw.expect(reopened.locator(".lyric-fragment")).to_have_count(0)
+        assert len(upstream.reviews) == 3
+        assert upstream.reviews[-1] == edited
+    finally:
+        await reopened.close()

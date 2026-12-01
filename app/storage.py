@@ -9,6 +9,7 @@ from pathlib import Path
 from uuid import uuid4
 
 from app.briefs import normalize_newlines
+from app.lyric_review import retained_findings
 from app.usage import Usage, add_usage
 
 
@@ -113,17 +114,40 @@ class StudioStorage:
             db.execute("BEGIN IMMEDIATE")
             self._add_usage(db, key, sample)
 
-    def update_draft(self, key, brief, reference_id, revision=None):
+    @staticmethod
+    def _review_after_edit(row, brief, edits):
+        stored = row["lyric_review"]
+        if not stored or brief.get("instrumental"):
+            return None
+        record = json.loads(stored)
+        words = brief.get("lyrics", "")
+        digest = lyrics_hash(words)
+        result = record["result"]
+        retry_superseded = result["status"] == "pending" and result["findings"] and record["hash"] != digest
+        if edits and (result["status"] in {"flagged", "changed"} or retry_superseded):
+            original = normalize_newlines(json.loads(row["brief"]).get("lyrics", ""))
+            if record["hash"] == lyrics_hash(original):
+                kept = retained_findings(original, words, result["findings"], edits)
+                return json.dumps({**record, "hash": digest, "result": {"status": "changed", "findings": kept}})
+        # A manual review of the submitted words can finish before their autosave.
+        return stored if record["hash"] == digest else None
+
+    def update_draft(self, key, brief, reference_id, revision=None, *, review_edits=None):
         with self.connect() as db:
-            count = db.execute("""
+            db.execute("BEGIN IMMEDIATE")
+            row = db.execute("""
+                SELECT brief, lyric_review FROM draft WHERE owner=? AND id=? AND (? IS NULL OR revision=?)
+            """, (self.owner, key, revision, revision)).fetchone()
+            if row is None:
+                return None
+            review = self._review_after_edit(row, brief, review_edits)
+            updated = db.execute("""
                 UPDATE draft SET brief=?, reference_id=?, revision=revision+1,
-                    lyric_review=CASE WHEN json_extract(lyric_review, '$.hash')=? THEN lyric_review END,
+                    lyric_review=?,
                     missing_reference=CASE WHEN ? IS NOT NULL THEN 0 ELSE missing_reference END
-                WHERE owner=? AND id=? AND (? IS NULL OR revision=?)
-            """, (json.dumps(brief, ensure_ascii=False), reference_id,
-                  None if brief.get("instrumental") else lyrics_hash(brief.get("lyrics", "")), reference_id,
-                  self.owner, key, revision, revision)).rowcount
-        return self.draft(key) if count else None
+                WHERE owner=? AND id=? RETURNING *
+            """, (json.dumps(brief, ensure_ascii=False), reference_id, review, reference_id, self.owner, key)).fetchone()
+            return self._draft(updated)
 
     def review_record(self, key):
         with self.connect() as db:
@@ -138,7 +162,8 @@ class StudioStorage:
     def begin_review_call(self, key, ticket):
         with self.connect() as db:
             return db.execute("""UPDATE draft SET review_in_flight=1 WHERE owner=? AND id=?
-                AND json_extract(lyric_review, '$.ticket')=?""", (self.owner, key, ticket)).rowcount == 1
+                AND json_extract(lyric_review, '$.ticket')=? AND json_extract(lyric_review, '$.result.status')='pending'
+                """, (self.owner, key, ticket)).rowcount == 1
 
     def finish_review(self, key, ticket, result, charges):
         with self.connect() as db:

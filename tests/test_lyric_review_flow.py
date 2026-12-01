@@ -71,6 +71,53 @@ async def test_vocal_review_regeneration_variant_and_usage_survive_restart(tmp_p
         assert [job["id"] for job in (await client.get("/api/state")).json()["jobs"]] == [key]
 
 
+async def test_autosave_keeps_only_untouched_review_occurrences_across_restart(tmp_path, upstream):
+    async with signed_in(tmp_path, upstream) as (_, client):
+        song = await make_draft(client, "Проверка нескольких фрагментов")
+        key = song["id"]
+        path = "/api/drafts/" + key
+        await wait_review(client, key, "clean")
+        brief = {**song["brief"], "lyrics": "🙂аа Кот Кот"}
+        (await client.put(path, json={"brief": brief})).raise_for_status()
+        upstream.review_findings = [{**FINDING, "quote": quote, "source": "", "before": "", "after": "", "scope": "all"}
+                                    for quote in ("аа", "Кот")]
+        checked = (await client.post(path + "/review", json={"lyrics": brief["lyrics"]})).raise_for_status().json()
+        assert len(checked["findings"]) == 3
+
+        # Insert at a mark boundary, edit the first of two identical marks and add a line.
+        brief["lyrics"] = "🙂ааа Пёс\nКот"
+        edits = [{"start": 2, "end": 2, "text": "а"}, {"start": 6, "end": 9, "text": "Пёс"},
+                 {"start": 9, "end": 10, "text": "\n"}]
+        saved = (await client.put(path, json={"brief": brief, "review_edits": edits})).raise_for_status().json()
+        remaining = [{**checked["findings"][0], "start": 3},
+                     {**checked["findings"][2], "line": 2, "occurrence": 1, "start": 10}]
+        assert saved["review"] == {"status": "changed", "findings": remaining}
+
+    async with signed_in(tmp_path, upstream) as (_, client):
+        assert (await wait_review(client, key, "changed"))["review"] == saved["review"]
+        # A change followed by undo restores the words, but the touched mark stays dismissed.
+        edits = [{"start": 11, "end": 12, "text": "и"}, {"start": 11, "end": 12, "text": "о"}]
+        saved = (await client.put(path, json={"brief": brief, "review_edits": edits})).raise_for_status().json()
+        assert saved["review"] == {"status": "changed", "findings": remaining[:1]}
+        brief["style"] = "swing jazz"
+        assert (await client.put(path, json={"brief": brief})).raise_for_status().json()["review"] == saved["review"]
+        assert upstream.reviews == [song["brief"]["lyrics"], "🙂аа Кот Кот"]
+
+        # A manual verdict on new words wins over an older edit journal arriving on autosave.
+        edits = [{"start": 0, "end": 0, "text": "Ночь "}]
+        brief["lyrics"] = "Ночь " + brief["lyrics"]
+        manual = (await client.post(path + "/review", json={"lyrics": brief["lyrics"]})).raise_for_status().json()
+        assert manual["status"] == "flagged"
+        saved = (await client.put(path, json={"brief": brief, "review_edits": edits})).raise_for_status().json()
+        assert saved["review"] == manual
+
+        # A stale edit journal cannot attach old remarks to different words in the submitted text.
+        brief["lyrics"] = "Кот"
+        saved = (await client.put(path, json={"brief": brief, "review_edits": edits})).raise_for_status().json()
+        assert saved["review"] == {"status": "changed", "findings": []}
+        assert len(upstream.reviews) == 3 and not upstream.submissions
+
+
 async def test_interrupted_review_can_be_retried_after_restart(tmp_path, upstream, monkeypatch):
     started = asyncio.Event()
     handle = upstream.handle
@@ -183,6 +230,45 @@ async def test_late_review_cannot_restore_findings_after_edit(tmp_path, upstream
             assert retried["status"] == "clean"
             assert (await wait_review(client, key, "clean"))["usage"] == {"total_tokens": 260, "cost_usd": "0.0014"}
             assert not upstream.submissions
+
+
+async def test_edit_during_manual_retry_keeps_old_untouched_marks_on_reload(tmp_path, upstream, monkeypatch):
+    upstream.review_findings = [{**FINDING, "source": "", "before": "", "after": "", "scope": "all"}]
+    async with signed_in(tmp_path, upstream) as (app, client):
+        song = await make_draft(client, "Несколько замечаний")
+        key = song["id"]
+        path = "/api/drafts/" + key
+        flagged = await wait_review(client, key, "flagged")
+        first, second = flagged["review"]["findings"]
+        words = song["brief"]["lyrics"]
+        started, release = asyncio.Event(), asyncio.Event()
+        review = app.state.runtime.review_client.review_lyrics
+
+        async def hold_retry(lyrics, **kwargs):
+            started.set()
+            await release.wait()
+            return await review(lyrics, **kwargs)
+
+        upstream.review_findings = []
+        monkeypatch.setattr(app.state.runtime.review_client, "review_lyrics", hold_retry)
+        async with asyncio.timeout(5):
+            retry = asyncio.create_task(client.post(path + "/review", json={"lyrics": words}))
+            try:
+                await started.wait()
+                position = words.index(first["quote"]) + 1
+                edited = {**song["brief"], "lyrics": words[:position] + "и" + words[position + 1:]}
+                journal = [{"start": position, "end": position + 1, "text": "и"}]
+                saved = (await client.put(path, json={"brief": edited, "review_edits": journal})).raise_for_status().json()
+                expected = {"status": "changed", "findings": [{**second, "start": words.rindex(second["quote"])}]}
+                assert saved["review"] == expected
+                assert (await wait_review(client, key, "changed"))["review"] == expected
+            finally:
+                release.set()
+                response = await retry
+        assert response.status_code == 409
+        reloaded = await wait_review(client, key, "changed")
+        assert reloaded["review"] == expected and reloaded["usage"] == {"total_tokens": 260, "cost_usd": "0.0014"}
+        assert upstream.reviews == [words, words] and not upstream.submissions
 
 
 async def test_direct_approval_keeps_the_final_edit_without_another_review(tmp_path, upstream):

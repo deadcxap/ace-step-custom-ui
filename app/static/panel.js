@@ -112,6 +112,7 @@ let referenceId = null;
 let languageChosen = false;
 let saveTimer = null;
 let draftWrite = Promise.resolve();
+let lyricEdits = null;
 let draftBusy = false;
 let creating = false;
 let refreshing = 0;
@@ -127,7 +128,8 @@ const encoded = (id) => encodeURIComponent(id);
 const draftPath = (id) => "/api/drafts/" + encoded(id);
 const lyricReview = createLyricReview(
   (id, lyrics, revision) => api(draftPath(id) + "/review", "POST", {lyrics, revision}),
-  () => draftWrite,
+  () => persistDraft(),
+  edit => { if (lyricEdits) lyricEdits.pending.push(edit); },
 );
 const historyPath = (id) => "/api/history/" + encoded(id);
 const audioPath = (id) => "/api/audio/" + encoded(id);
@@ -170,9 +172,41 @@ function showDraftMode() {
   el("brief-language").disabled = instrumental;
   window.songStyles?.setDraft(selectedDraft, instrumental);
 }
+function savedEditCount(sent, draft) {
+  return sent && draft.revision > sent.revision && sent.lyrics === draft.brief.lyrics ? sent.count : 0;
+}
+function restoreLyricEdits(draft, local) {
+  const base = draft.brief.lyrics;
+  const cached = local && readCache("studio.lyricEdits." + draft.id);
+  let pending = [];
+  if (Array.isArray(cached?.pending)) {
+    // The tab may have closed after a PUT reached the server but before receiving its response.
+    const saved = savedEditCount(cached.sent, draft);
+    if (saved || cached.base === base) pending = cached.pending.slice(saved);
+  }
+  if (local && applyLyricEdits(base, pending) !== local.brief.lyrics) {
+    // Older session caches only contain the final text. Its precise edit locations are unknown.
+    pending = [{start: 0, end: base.length, text: local.brief.lyrics}];
+  }
+  return {id: draft.id, revision: draft.revision, base, pending, acknowledged: 0, sent: null};
+}
+function cacheLyricEdits(journal) {
+  if (journal !== lyricEdits) return;
+  const {base, pending, sent} = journal;
+  cache("studio.lyricEdits." + journal.id, pending.length ? {base, pending, sent} : null);
+}
+function acknowledgeLyricEdits(journal, draft, count) {
+  journal.base = draft.brief.lyrics;
+  journal.revision = draft.revision;
+  journal.pending.splice(0, count);
+  journal.acknowledged += count;
+  journal.sent = null;
+  cacheLyricEdits(journal);
+}
 function displayDraft(draft) {
   clearTimeout(saveTimer);
   selectedDraft = draft?.id || null;
+  lyricEdits = null;
   cache("studio.selected", selectedDraft);
   el("draft-panel").hidden = !draft;
   el("save-status").textContent = "";
@@ -186,7 +220,8 @@ function displayDraft(draft) {
   for (const key of briefFields) el("brief-" + key).value = values[key] ?? (key === "language" ? "ru" : "");
   el("brief-instrumental").checked = Boolean(values.instrumental);
   showDraftMode();
-  lyricReview.open(draft);
+  lyricEdits = restoreLyricEdits(draft, local);
+  lyricReview.open(draft, lyricEdits.pending);
   languageChosen = !!readCache("studio.language." + draft.id) || values.language !== lyricsLanguage(values.lyrics);
   referenceId = local ? local.reference_id : draft.reference_id;
   el("draft-request").textContent = draft.request;
@@ -208,6 +243,7 @@ function draftPayload() {
 function markChanged() {
   if (!selectedDraft) return;
   cache("studio.edit." + selectedDraft, draftPayload());
+  cacheLyricEdits(lyricEdits);
   el("save-status").textContent = "Есть изменения";
   clearTimeout(saveTimer);
   saveTimer = setTimeout(() => { persistDraft().catch(error => report(error)); }, 550);
@@ -222,6 +258,8 @@ function persistDraft(nextReferenceId) {
     !field.willValidate || field.validity.valid || (field.id === "brief-lyrics" && field.validity.valueMissing));
   const local = draftPayload();
   const signature = JSON.stringify(local);
+  const journal = lyricEdits;
+  const through = journal.acknowledged + journal.pending.length;
   const task = draftWrite.then(async () => {
     const payload = {brief: local.brief, reference_id: attaching ? nextReferenceId : local.reference_id};
     if (!valid) {
@@ -231,7 +269,30 @@ function persistDraft(nextReferenceId) {
       // Keep unfinished fields in this tab while persisting a reference change.
       payload.brief = saved.brief;
     }
-    const savedDraft = await api(draftPath(id), "PUT", payload);
+    let savedDraft;
+    if (valid) {
+      if (journal.sent) {
+        // A failed response can leave the outcome of the preceding PUT unknown.
+        const current = (await api("/api/state")).drafts.find(item => item.id === id);
+        if (!current) throw new Error("Черновик уже закрыт.");
+        acknowledgeLyricEdits(journal, current, savedEditCount(journal.sent, current));
+      }
+      // Earlier writes may already have acknowledged a prefix; failed writes leave it for this save.
+      // Each request accepts at most 256 edits. Long editing sessions use sequential batches.
+      do {
+        const remaining = through - journal.acknowledged;
+        const edits = journal.pending.slice(0, Math.min(256, remaining));
+        const lyrics = remaining > edits.length ? applyLyricEdits(journal.base, edits) : payload.brief.lyrics;
+        journal.sent = {count: edits.length, lyrics, revision: journal.revision};
+        cacheLyricEdits(journal);
+        const body = {...payload, brief: {...payload.brief, lyrics}};
+        if (edits.length) body.review_edits = edits;
+        savedDraft = await api(draftPath(id), "PUT", body);
+        acknowledgeLyricEdits(journal, savedDraft, edits.length);
+      } while (journal.acknowledged < through);
+    } else {
+      savedDraft = await api(draftPath(id), "PUT", payload);
+    }
     stateVersion++;
     lyricReview.saved(savedDraft);
     const original = state.drafts.find(item => item.id === id);
@@ -240,10 +301,10 @@ function persistDraft(nextReferenceId) {
       if (payload.reference_id) original.missing_reference = false;
     }
     const latest = readCache("studio.edit." + id);
-    if (valid && latest && JSON.stringify(latest) === signature) cache("studio.edit." + id, null);
+    if (valid && !journal.pending.length && latest && JSON.stringify(latest) === signature) cache("studio.edit." + id, null);
     else if (attaching && latest) cache("studio.edit." + id, {...latest, reference_id: nextReferenceId});
     if (selectedDraft !== id) return;
-    if (valid && JSON.stringify(draftPayload()) === signature) el("save-status").textContent = "Сохранено";
+    if (valid && !journal.pending.length && JSON.stringify(draftPayload()) === signature) el("save-status").textContent = "Сохранено";
     if (attaching) { referenceId = nextReferenceId; renderRefLabel(); }
   });
   draftWrite = task.catch(() => {});
@@ -256,7 +317,7 @@ function lyricsLanguage(lyrics) {
 el("brief-fields").addEventListener("input", event => {
   if (event.target.id === "brief-instrumental") {
     showDraftMode();
-    lyricReview.open(state.drafts.find(item => item.id === selectedDraft));
+    lyricReview.open(state.drafts.find(item => item.id === selectedDraft), lyricEdits?.pending);
   }
   if (event.target.id === "brief-language") {
     languageChosen = true;
@@ -350,6 +411,7 @@ async function changeDraft(operation) {
     if (operation === "regenerate") replacement = await api(draftPath(id) + "/regenerate", "POST", {instrumental: payload.brief.instrumental});
     stateVersion++;
     cache("studio.edit." + id, null);
+    cache("studio.lyricEdits." + id, null);
     cache("studio.language." + id, null);
     state.drafts = state.drafts.filter(item => item.id !== id);
     if (replacement) state.drafts.unshift(replacement);

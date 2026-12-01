@@ -26,7 +26,9 @@ class DraftReviews:
             return previous[1]
 
         ticket = uuid4().hex
-        pending = {"status": "pending", "findings": []}
+        # An edit during a retry can still carry forward untouched passages from the last verdict.
+        findings = record["result"]["findings"] if record and record["hash"] == digest else []
+        pending = {"status": "pending", "findings": findings}
         if not store.start_review(key, {"ticket": ticket, "hash": digest, "result": pending}):
             return None
         task = asyncio.create_task(self._run(store, key, lyrics, ticket, previous), name="lyric-review")
@@ -47,7 +49,7 @@ class DraftReviews:
         if previous:
             await previous[1]
         record = store.review_record(key)
-        if not record or record["ticket"] != ticket:
+        if not record or record["ticket"] != ticket or record["result"]["status"] != "pending":
             return None
         charges = []
         try:

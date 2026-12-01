@@ -7,6 +7,7 @@ from pydantic import AfterValidator, BaseModel, ConfigDict, Field, StringConstra
 Tempo = Annotated[int, Field(ge=60, le=180)]
 MIN_DURATION = 10
 MAX_DURATION = 600
+MAX_LYRICS_LENGTH = 20000
 Duration = Annotated[int, Field(ge=MIN_DURATION, le=MAX_DURATION)] | None
 Meter = Literal["2", "3", "4", "6"]
 SECTION_TAG = re.compile(r"\[[^\]\n]*\]")
@@ -16,7 +17,7 @@ def normalize_newlines(text: str) -> str:
     return text.replace("\r\n", "\n").replace("\r", "\n")
 
 
-Lyrics = Annotated[str, StringConstraints(strict=True, strip_whitespace=False, max_length=20000),
+Lyrics = Annotated[str, StringConstraints(strict=True, strip_whitespace=False, max_length=MAX_LYRICS_LENGTH),
                    AfterValidator(normalize_newlines)]
 
 
