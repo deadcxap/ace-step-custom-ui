@@ -58,7 +58,8 @@ async def test_drafts_and_playback_are_private_in_both_directions(two_studios, u
         assert (await other.post(path + "/approve", json=edit)).status_code == 404
         assert (await other.delete(path)).is_success
         assert upstream.drafts == generated and not upstream.submissions
-        assert draft in (await client.get("/api/state")).json()["drafts"]
+        studio_drafts = (await client.get("/api/state")).json()["drafts"]
+        assert [(item["id"], item["brief"]) for item in studio_drafts] == [(draft["id"], draft["brief"])]
         other_state = await other.get("/api/state")
         assert draft["id"] not in other_state.text and request not in other_state.text
 
@@ -72,7 +73,7 @@ async def test_drafts_and_playback_are_private_in_both_directions(two_studios, u
     result = await operator.delete("/api/drafts/" + draft["id"])
     assert result.status_code == 409 and result.headers["X-Studio-Changed"] == "1"
     operator.headers["X-Studio-Id"] = previous
-    assert draft in (await operator.get("/api/state")).json()["drafts"]
+    assert [item["id"] for item in (await operator.get("/api/state")).json()["drafts"]] == [draft["id"]]
 
 
 @pytest.mark.skipif(not shutil.which("ffmpeg"), reason="FFmpeg is required for the generated audio")

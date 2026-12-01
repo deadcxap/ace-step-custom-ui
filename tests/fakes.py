@@ -24,6 +24,9 @@ class FakeServices:
         self.reject = False
         self.instrumental = False
         self.drafts = 0
+        self.reviews = []
+        self.review_findings = []
+        self.review_status = 200
         self.submissions = []
         self.held_tasks: set[int] = set()
         self.active = None
@@ -40,8 +43,17 @@ class FakeServices:
             params = ["structured_outputs"] if self.supported else []
             return httpx.Response(200, json={"data": {"endpoints": [{"supported_parameters": params}]}})
         if path == "/api/v1/chat/completions":
+            body = json.loads(request.content)
+            if body["response_format"]["json_schema"]["name"] == "lyric_review":
+                self.reviews.append("\n".join(json.loads(body["messages"][-1]["content"])))
+                if self.review_status != 200:
+                    return httpx.Response(self.review_status, json={"error": "Review unavailable"})
+                return httpx.Response(200, json={
+                    "choices": [{"finish_reason": "stop", "message": {"content": json.dumps({"findings": self.review_findings})}}],
+                    "usage": {"total_tokens": 30, "cost": 0.0001},
+                })
             self.drafts += 1
-            instructions = json.loads(request.content)["messages"][0]["content"]
+            instructions = body["messages"][0]["content"]
             instrumental = self.instrumental
             if "the streamer selected instrumental=true" in instructions:
                 instrumental = True
