@@ -8,11 +8,17 @@ from contextlib import contextmanager
 from pathlib import Path
 from uuid import uuid4
 
+from app.briefs import normalize_newlines
+from app.lyric_review import retained_findings
 from app.usage import Usage, add_usage
 
 
 SESSION_SECONDS = 7 * 24 * 60 * 60
 ADMIN_ID = "admin"
+
+
+def lyrics_hash(lyrics: str) -> str:
+    return hashlib.sha256(lyrics.encode("utf-8")).hexdigest()
 
 
 class AccountConflict(ValueError):
@@ -63,8 +69,15 @@ class StudioStorage:
     def _draft(row):
         brief = json.loads(row["brief"])
         brief.setdefault("instrumental", False)
+        if "lyrics" in brief:
+            brief["lyrics"] = normalize_newlines(brief["lyrics"])
         data = dict(row)
         del data["owner"]
+        del data["review_in_flight"]
+        record = data.pop("lyric_review")
+        review = json.loads(record) if record and not brief["instrumental"] else None
+        data["review"] = (review["result"] if review and review["hash"] == lyrics_hash(brief.get("lyrics", ""))
+                          else None)
         return {**data, "brief": brief, "usage": json.loads(row["usage"]) if row["usage"] else None,
                 "missing_reference": bool(row["missing_reference"])}
 
@@ -89,24 +102,80 @@ class StudioStorage:
                   json.dumps(usage) if usage is not None else None, reference_id, missing_reference))
         return self.draft(key)
 
+    def _add_usage(self, db, key: str, sample: Usage):
+        row = db.execute("SELECT usage FROM draft WHERE owner=? AND id=?", (self.owner, key)).fetchone()
+        if row is not None:
+            previous = json.loads(row["usage"]) if row["usage"] else None
+            total = add_usage(previous, sample)
+            db.execute("UPDATE draft SET usage=? WHERE owner=? AND id=?", (json.dumps(total), self.owner, key))
+
     def add_usage(self, key: str, sample: Usage):
         with self.connect() as db:
             db.execute("BEGIN IMMEDIATE")
-            row = db.execute("SELECT usage FROM draft WHERE owner=? AND id=?", (self.owner, key)).fetchone()
-            if row is not None:
-                previous = json.loads(row["usage"]) if row["usage"] else None
-                total = add_usage(previous, sample)
-                db.execute("UPDATE draft SET usage=? WHERE owner=? AND id=?", (json.dumps(total), self.owner, key))
+            self._add_usage(db, key, sample)
 
-    def update_draft(self, key, brief, reference_id, revision=None):
+    @staticmethod
+    def _review_after_edit(row, brief, edits):
+        stored = row["lyric_review"]
+        if not stored or brief.get("instrumental"):
+            return None
+        record = json.loads(stored)
+        words = brief.get("lyrics", "")
+        digest = lyrics_hash(words)
+        result = record["result"]
+        retry_superseded = result["status"] == "pending" and result["findings"] and record["hash"] != digest
+        if edits and (result["status"] in {"flagged", "changed"} or retry_superseded):
+            original = normalize_newlines(json.loads(row["brief"]).get("lyrics", ""))
+            if record["hash"] == lyrics_hash(original):
+                kept = retained_findings(original, words, result["findings"], edits)
+                return json.dumps({**record, "hash": digest, "result": {"status": "changed", "findings": kept}})
+        # A manual review of the submitted words can finish before their autosave.
+        return stored if record["hash"] == digest else None
+
+    def update_draft(self, key, brief, reference_id, revision=None, *, review_edits=None):
         with self.connect() as db:
-            count = db.execute("""
+            db.execute("BEGIN IMMEDIATE")
+            row = db.execute("""
+                SELECT brief, lyric_review FROM draft WHERE owner=? AND id=? AND (? IS NULL OR revision=?)
+            """, (self.owner, key, revision, revision)).fetchone()
+            if row is None:
+                return None
+            review = self._review_after_edit(row, brief, review_edits)
+            updated = db.execute("""
                 UPDATE draft SET brief=?, reference_id=?, revision=revision+1,
+                    lyric_review=?,
                     missing_reference=CASE WHEN ? IS NOT NULL THEN 0 ELSE missing_reference END
-                WHERE owner=? AND id=? AND (? IS NULL OR revision=?)
-            """, (json.dumps(brief, ensure_ascii=False), reference_id, reference_id,
-                  self.owner, key, revision, revision)).rowcount
-        return self.draft(key) if count else None
+                WHERE owner=? AND id=? RETURNING *
+            """, (json.dumps(brief, ensure_ascii=False), reference_id, review, reference_id, self.owner, key)).fetchone()
+            return self._draft(updated)
+
+    def review_record(self, key):
+        with self.connect() as db:
+            row = db.execute("SELECT lyric_review FROM draft WHERE owner=? AND id=?", (self.owner, key)).fetchone()
+            return json.loads(row[0]) if row and row[0] else None
+
+    def start_review(self, key, record):
+        with self.connect() as db:
+            return db.execute("UPDATE draft SET lyric_review=? WHERE owner=? AND id=?",
+                              (json.dumps(record), self.owner, key)).rowcount == 1
+
+    def begin_review_call(self, key, ticket):
+        with self.connect() as db:
+            return db.execute("""UPDATE draft SET review_in_flight=1 WHERE owner=? AND id=?
+                AND json_extract(lyric_review, '$.ticket')=? AND json_extract(lyric_review, '$.result.status')='pending'
+                """, (self.owner, key, ticket)).rowcount == 1
+
+    def finish_review(self, key, ticket, result, charges):
+        with self.connect() as db:
+            # Even a superseded result can carry a bill for the completed call.
+            db.execute("BEGIN IMMEDIATE")
+            for sample in charges:
+                self._add_usage(db, key, sample)
+            db.execute("UPDATE draft SET review_in_flight=0 WHERE owner=? AND id=?", (self.owner, key))
+            return db.execute("""UPDATE draft SET lyric_review=json_set(lyric_review, '$.result', json(?))
+                WHERE owner=? AND id=? AND json_extract(lyric_review, '$.ticket')=?
+                AND json_extract(lyric_review, '$.result.status')='pending'""",
+                (json.dumps(result, ensure_ascii=False), self.owner, key, ticket)).rowcount == 1
 
     def remove_draft(self, key):
         with self.connect() as db:
@@ -160,6 +229,15 @@ class Storage(StudioStorage):
                 db.execute("ALTER TABLE draft ADD COLUMN missing_reference INTEGER NOT NULL DEFAULT 0")
             if "owner" not in columns:
                 db.execute("ALTER TABLE draft ADD COLUMN owner TEXT NOT NULL DEFAULT 'admin'")
+            if "lyric_review" not in columns:
+                db.execute("ALTER TABLE draft ADD COLUMN lyric_review TEXT")
+            if "review_in_flight" not in columns:
+                db.execute("ALTER TABLE draft ADD COLUMN review_in_flight INTEGER NOT NULL DEFAULT 0")
+            # An interrupted upstream call may have been billed before its receipt arrived.
+            db.execute("UPDATE draft SET usage=NULL, review_in_flight=0 WHERE review_in_flight=1")
+            db.execute("""UPDATE draft SET lyric_review=json_set(lyric_review, '$.result.status', 'error',
+                          '$.result.detail', 'Проверка прервана перезапуском панели. Можно повторить.')
+                          WHERE json_extract(lyric_review, '$.result.status')='pending'""")
             if "account_id" not in {row["name"] for row in db.execute("PRAGMA table_info(session)")}:
                 db.execute("ALTER TABLE session ADD COLUMN account_id TEXT NOT NULL DEFAULT 'admin'")
             if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='settings'").fetchone():

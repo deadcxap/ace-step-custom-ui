@@ -12,6 +12,7 @@ async def submit_song(page, title, lyrics=None):
     await page.locator("#request").fill(title)
     await page.locator("#create-draft").click()
     if lyrics is not None:
+        await pw.expect(page.locator("#lyric-review-status")).to_have_text("Рисков в тексте не найдено")
         await page.locator("#brief-lyrics").fill(lyrics)
     await page.locator("#approve-draft").click()
     await pw.expect(page.locator("#draft-panel")).to_be_hidden()
@@ -224,8 +225,9 @@ async def test_history_and_player_share_approved_lyrics_across_track_changes(stu
         await pw.expect(display).to_have_text("Песня льётся")
         await pw.expect(first.locator(".history-content")).to_contain_text("vocal_language")
         await pw.expect(first.locator(".history-metrics")).to_contain_text("Трек 0:02")
-        await pw.expect(first.locator(".history-metrics")).to_contain_text("Токены OpenRouter — 200")
-        await pw.expect(first.locator(".history-metrics")).to_contain_text("Стоимость — 0,0012")
+        # Only the draft and its initial lyric review were requested.
+        await pw.expect(first.locator(".history-metrics")).to_contain_text("Токены OpenRouter — 230")
+        await pw.expect(first.locator(".history-metrics")).to_contain_text("Стоимость — 0,0013")
         await first.get_by_role("button", name="Слушать").click()
         await pw.expect(page.locator("#player-title")).to_have_text("Авторский текст")
         assert await display.text_content() == "Лапы в руки (пора)\n\nВместе!"

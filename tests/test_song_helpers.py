@@ -101,14 +101,17 @@ async def test_instrumental_preset_reapplies_rhythm_and_persists_after_reload(st
 
 async def test_example_timing_round_and_user_input(studio):
     page = studio
+    expect = pytest.importorskip("playwright.async_api").expect
     await page.clock.install()
     await page.reload()
     field = page.get_by_label("О чём будет песня?")
+    shortcut = page.get_by_role("button", name="Рискнуть")
     examples = song_catalog()["examples"]
     # A full example takes under five seconds to type and remains visible for fifteen.
     await page.clock.run_for(5500)
     first = await field.get_attribute("placeholder")
     assert first in examples
+    await expect(shortcut).to_be_visible()
     await page.clock.run_for(9000)
     assert await field.get_attribute("placeholder") == first
     await page.clock.run_for(11000)
@@ -119,9 +122,72 @@ async def test_example_timing_round_and_user_input(studio):
     await field.blur()
     await page.clock.fast_forward(30000)
     assert await field.input_value() == "Моя идея" and await field.get_attribute("placeholder") == ""
+    await expect(shortcut).to_be_hidden()
+    await page.reload()
+    await expect(field).to_have_value("Моя идея")
+    await expect(shortcut).to_be_hidden()
     await field.fill("")
     await page.clock.fast_forward(30000)
     assert await field.get_attribute("placeholder") == ""
     await field.blur()
     await page.clock.run_for(5500)
     assert await field.get_attribute("placeholder") in examples
+    await expect(shortcut).to_be_visible()
+
+
+async def test_use_example_submits_complete_current_prompt_once(studio, upstream):
+    expect = pytest.importorskip("playwright.async_api").expect
+    examples = ["Марш о коте, который проспал свой первый концерт",
+                "Серенада о трамвае, который мечтал научиться летать"]
+    response = await studio.request.patch("/api/admin/settings", data={"changes": {"REQUEST_EXAMPLES": examples}})
+    assert response.ok
+    await studio.clock.install(time="2026-01-01T10:00:00Z")
+    await studio.clock.pause_at("2026-01-01T10:00:01Z")
+    await studio.reload()
+    await studio.clock.run_for(150)
+    field = studio.get_by_label("О чём будет песня?")
+    partial = await field.get_attribute("placeholder")
+    current, = [example for example in examples if example.startswith(partial)]
+    assert 0 < len(partial) < len(current)
+    pending = asyncio.Event()
+    resume = asyncio.Event()
+    requests = []
+
+    async def hold_draft(route):
+        requests.append(route.request.post_data_json["request"])
+        pending.set()
+        await resume.wait()
+        await route.continue_()
+
+    await studio.route("**/api/drafts", hold_draft)
+    shortcut = studio.get_by_role("button", name="Рискнуть")
+    try:
+        await shortcut.click()
+        await asyncio.wait_for(pending.wait(), 5)
+        await expect(field).to_have_value(current)
+        await expect(shortcut).to_be_hidden()
+        await expect(studio.locator("#create-draft")).to_be_disabled()
+        await studio.locator("#request-form").evaluate("form => form.requestSubmit()")
+        # If the user clears the field while waiting, the suggestion can appear but cannot submit again.
+        await field.fill("")
+        await field.blur()
+        await expect(shortcut).to_be_disabled()
+        await shortcut.evaluate("button => button.click()")
+    finally:
+        resume.set()
+    await expect(studio.locator("#draft-request")).to_have_text(current)
+    await expect(shortcut).to_be_enabled()
+    assert requests == [current]
+    assert len((await (await studio.request.get("/api/state")).json())["drafts"]) == 1
+    assert upstream.submissions == []
+
+
+async def test_use_example_stays_hidden_for_empty_catalog(studio):
+    expect = pytest.importorskip("playwright.async_api").expect
+    response = await studio.request.patch("/api/admin/settings", data={"changes": {"REQUEST_EXAMPLES": []}})
+    assert response.ok
+    await studio.reload()
+    await expect(studio.get_by_role("button", name="Рискнуть")).to_be_hidden()
+    await studio.get_by_label("О чём будет песня?").fill("Свой текст")
+    await studio.get_by_role("button", name="Создать черновик").click()
+    await expect(studio.locator("#draft-request")).to_have_text("Свой текст")

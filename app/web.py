@@ -11,13 +11,14 @@ from fastapi import Depends, FastAPI, File, Form, HTTPException, Request, Upload
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, RedirectResponse
 from fastapi.templating import Jinja2Templates
-from pydantic import BaseModel, StrictBool
+from pydantic import BaseModel, Field, StrictBool
 from starlette.types import Receive, Scope, Send
 
 from app.accounts import attach_account_routes
-from app.briefs import Brief, EditableBrief
+from app.briefs import Brief, EditableBrief, Lyrics
 from app.clients.openrouter import OpenRouterError
 from app.login_throttle import LoginThrottle
+from app.lyric_review import LyricEdit
 from app.references import References
 from app.sources.manual import ManualRequest
 from app.storage import AccountConflict, SESSION_SECONDS, SessionExpired, StudioStorage
@@ -56,8 +57,17 @@ class DraftApproval(DraftEdit):
     brief: Brief
 
 
+class DraftAutosave(DraftEdit):
+    review_edits: list[LyricEdit] | None = Field(default=None, max_length=256)
+
+
 class DraftRegeneration(BaseModel):
     instrumental: StrictBool
+
+
+class ReviewRequest(BaseModel):
+    lyrics: Lyrics
+    revision: int | None = None
 
 
 class PlaybackSettings(BaseModel):
@@ -237,6 +247,13 @@ def attach_routes(app: FastAPI):
             raise HTTPException(404, "Черновик уже закрыт.")
         return draft
 
+    def review_new_words(studio, draft):
+        brief = draft["brief"]
+        if not brief["instrumental"] and brief["lyrics"].strip():
+            state.reviews.start(studio.store, draft["id"], brief["lyrics"])
+            draft["review"] = {"status": "pending", "findings": []}
+        return draft
+
     def selected_reference(studio, key):
         if key is None:
             return None
@@ -252,7 +269,7 @@ def attach_routes(app: FastAPI):
         usage = reduce(add_usage, samples, empty_usage()) if samples else None
         draft = studio.store.create_draft(payload.request, brief, usage=usage)
         logger.info("Создан черновик %s.", draft["id"])
-        return draft
+        return review_new_words(studio, draft)
 
     @app.post("/api/drafts/{key}/regenerate")
     async def regenerate(studio: SignedInStudio, key: str, payload: DraftRegeneration | None = None):
@@ -271,12 +288,30 @@ def attach_routes(app: FastAPI):
                 logger.warning("Черновик %s успели изменить или закрыть во время пересоздания.", draft["id"])
                 raise HTTPException(409, "Черновик изменился во время генерации. Откройте его снова.")
             logger.info("Черновик %s пересоздан.", draft["id"])
-            return updated
+            return review_new_words(studio, updated)
+
+    @app.post("/api/drafts/{key}/review")
+    async def review(studio: SignedInStudio, key: str, payload: ReviewRequest):
+        revision = payload.revision
+        if revision is None:
+            revision = draft_or_404(studio, key)["revision"]
+        async with draft_locks.setdefault(key, asyncio.Lock()):
+            draft = draft_or_404(studio, key)
+            if draft["revision"] != revision and draft["brief"]["lyrics"] != payload.lyrics:
+                raise HTTPException(409, "Сохранённый черновик изменился. Откройте его снова.")
+            if not payload.lyrics.strip():
+                raise HTTPException(422, "Добавьте текст для проверки.")
+            task = state.reviews.start(studio.store, key, payload.lyrics)
+        result = await asyncio.shield(task) if task is not None else None
+        if result is None:
+            raise HTTPException(409, "Текст изменился или черновик уже закрыт.")
+        return result
 
     @app.put("/api/drafts/{key}")
-    async def update(studio: SignedInStudio, key: str, payload: DraftEdit):
+    async def update(studio: SignedInStudio, key: str, payload: DraftAutosave):
         selected_reference(studio, payload.reference_id)
-        draft = studio.store.update_draft(key, payload.brief.model_dump(), payload.reference_id)
+        draft = studio.store.update_draft(key, payload.brief.model_dump(), payload.reference_id,
+                                         review_edits=payload.review_edits)
         if draft is None:
             raise HTTPException(404, "Черновик уже закрыт.")
         return draft
@@ -292,8 +327,12 @@ def attach_routes(app: FastAPI):
             approved = payload.brief.model_dump()
             if approved["instrumental"]:
                 approved["lyrics"] = ""
+            await state.reviews.wait_for_active(key)
+            latest = draft_or_404(studio, key)
+            if latest["revision"] != draft["revision"]:
+                raise HTTPException(409, "Черновик изменился во время проверки. Откройте его снова.")
             state.queue.enqueue(key, draft["request"], approved,
-                                selected_reference(studio, payload.reference_id), usage=draft["usage"], owner=studio.owner)
+                                selected_reference(studio, payload.reference_id), usage=latest["usage"], owner=studio.owner)
             studio.store.remove_draft(key)
             return {"ok": True, "id": key}
 
@@ -314,8 +353,7 @@ def attach_routes(app: FastAPI):
             raise HTTPException(404, "Запись истории не найдена.")
         return detail
 
-    @app.post("/api/history/{key}/variant", status_code=201)
-    def new_variant(studio: SignedInStudio, key: str):
+    def copy_variant(studio, key):
         with state.queue.variant_source(key, studio.owner) as source:
             if source is None:
                 raise HTTPException(404, "Запись истории не найдена.")
@@ -328,6 +366,11 @@ def attach_routes(app: FastAPI):
                                          missing_reference=missing_reference)
         logger.info("Создан черновик варианта %s.", draft["id"])
         return draft
+
+    @app.post("/api/history/{key}/variant", status_code=201)
+    async def new_variant(studio: SignedInStudio, key: str):
+        draft = await asyncio.to_thread(copy_variant, studio, key)
+        return review_new_words(studio, draft)
 
     @app.delete("/api/history/{key}")
     async def delete_result(studio: SignedInStudio, key: str):

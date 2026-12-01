@@ -24,13 +24,17 @@ FIELDS = {
     "ACE_API_URL": "ace_url", "ACE_API_KEY": "ace_key",
     "OPENROUTER_API_KEY": "router_key", "OPENROUTER_MODEL": "model",
     "OPENROUTER_REASONING_EFFORT": "effort", "FORWARDED_ALLOW_IPS": "forwarded_allow_ips",
+    "OPENROUTER_REVIEW_MODEL": "review_model", "OPENROUTER_REVIEW_REASONING_EFFORT": "review_effort",
     "UVICORN_LOG_LEVEL": "log_level",
 }
 RUNTIME_KEYS = frozenset(FIELDS)
 SECRETS = {"ACE_API_KEY", "OPENROUTER_API_KEY"}
-DEFAULTS = {"OPENROUTER_REASONING_EFFORT": "low", "FORWARDED_ALLOW_IPS": "127.0.0.1,::1", "UVICORN_LOG_LEVEL": "info"}
+DEFAULTS = {"OPENROUTER_REASONING_EFFORT": "low", "OPENROUTER_REVIEW_MODEL": "particle-ai/particle-1",
+            "OPENROUTER_REVIEW_REASONING_EFFORT": "low", "FORWARDED_ALLOW_IPS": "127.0.0.1,::1",
+            "UVICORN_LOG_LEVEL": "info"}
 ACE_KEYS = {"ACE_API_URL", "ACE_API_KEY"}
 ROUTER_KEYS = {"OPENROUTER_API_KEY", "OPENROUTER_MODEL", "OPENROUTER_REASONING_EFFORT"}
+REVIEW_FIELDS = {"OPENROUTER_REVIEW_MODEL", "OPENROUTER_REVIEW_REASONING_EFFORT"}
 LEVELS = {"trace": 5, "debug": logging.DEBUG, "info": logging.INFO, "warning": logging.WARNING,
           "error": logging.ERROR, "critical": logging.CRITICAL}
 ROUTER_UNSET = "Укажите модель и ключ OpenRouter в глобальных настройках."
@@ -56,10 +60,11 @@ def _validate(key, value):
         except (ValueError, httpx.InvalidURL):
             raise ValueError("Укажите HTTP(S)-адрес ACE-Step без логина, пароля и параметров.") from None
         value = value.rstrip("/")
-    elif key == "OPENROUTER_MODEL" and (not re.fullmatch(r"[^\s/?#]+/[^\s?#]+", value)
-                                       or not value.isprintable()):
+    elif key in {"OPENROUTER_MODEL", "OPENROUTER_REVIEW_MODEL"} and (
+            not re.fullmatch(r"[^\s/?#]+/[^\s?#]+", value) or not value.isprintable()):
         raise ValueError("Укажите модель OpenRouter в формате автор/модель.")
-    elif key == "OPENROUTER_REASONING_EFFORT" and value not in {"none", "minimal", "low", "medium", "high", "xhigh", "max"}:
+    elif key in {"OPENROUTER_REASONING_EFFORT", "OPENROUTER_REVIEW_REASONING_EFFORT"} and (
+            value not in {"none", "minimal", "low", "medium", "high", "xhigh", "max"}):
         raise ValueError("Выберите допустимую глубину рассуждения.")
     elif key == "FORWARDED_ALLOW_IPS":
         try:
@@ -79,6 +84,7 @@ class RuntimeSettings:
         self.state = state
         self.http = http
         self.lock = asyncio.Lock()
+        self.review_lock = asyncio.Lock()
         self.key_path = Path(config.data_dir) / ".private" / "settings.key"
         self.external = {name: getattr(config, attr) for name, attr in FIELDS.items()}
         self.overrides = {}
@@ -123,7 +129,8 @@ class RuntimeSettings:
                 values[name] = _validate(name, value) if value else DEFAULTS.get(name)
             except ValueError:
                 # A bad external setting must not prevent the admin from correcting it in the UI.
-                values[name] = DEFAULTS.get(name)
+                # With an explicitly configured reviewer, keep paid reviews paused until corrected.
+                values[name] = None if name in REVIEW_FIELDS else DEFAULTS.get(name)
         return values
 
     def snapshot(self):
@@ -202,10 +209,28 @@ class RuntimeSettings:
             else:
                 self.state.model_error = ROUTER_UNSET
             health.configure("openrouter", probe, ROUTER_UNSET)
+        if "OPENROUTER_API_KEY" in changed or changed.intersection(REVIEW_FIELDS):
+            self.review_ready = False
+            self.review_client = None
+            model, effort = values["OPENROUTER_REVIEW_MODEL"], values["OPENROUTER_REVIEW_REASONING_EFFORT"]
+            if model and effort and values["OPENROUTER_API_KEY"]:
+                self.review_client = OpenRouter(self.http, model, values["OPENROUTER_API_KEY"], effort)
         if "UVICORN_LOG_LEVEL" in changed:
             configured = self.overrides.get("UVICORN_LOG_LEVEL") or self.external["UVICORN_LOG_LEVEL"]
             for log, initial in zip(self.listeners, self.initial_levels):
                 log.setLevel(LEVELS[values["UVICORN_LOG_LEVEL"]] if configured else initial)
+
+    async def ensure_review_model(self):
+        async with self.review_lock:
+            client = self.review_client
+            if client is None:
+                raise OpenRouterError("Проверьте ключ OpenRouter, модель для проверки текста и её уровень рассуждения.")
+            if not self.review_ready:
+                await client.check_model(for_review=True)
+                if client is not self.review_client:
+                    raise OpenRouterError("Настройки OpenRouter изменились. Повторите проверку текста.")
+                self.review_ready = True
+            return client
 
     async def ensure_model(self):
         async with self.lock:

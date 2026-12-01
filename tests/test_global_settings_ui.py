@@ -6,6 +6,8 @@ from urllib.parse import urlsplit
 import pytest
 from PIL import Image
 
+from app.runtime_settings import DEFAULTS
+
 pw = pytest.importorskip("playwright.async_api", reason="Install the browser test extra to run Chromium tests")
 
 
@@ -14,7 +16,7 @@ async def test_admin_edits_branding_catalog_and_external_override(studio):
     await page.goto("/admin")
     await page.get_by_role("tab", name="Подключения").click()
     key = page.get_by_label("Ключ API ACE-Step")
-    model = page.get_by_label("Модель OpenRouter")
+    model = page.get_by_label("Модель для черновиков")
     for field in (key, model):
         await pw.expect(field).to_have_value("")
         await pw.expect(field).to_have_attribute("placeholder", "Внешнее значение")
@@ -65,6 +67,42 @@ async def test_admin_edits_branding_catalog_and_external_override(studio):
     await page.get_by_role("button", name="Подставить стиль").click()
     await pw.expect(page.get_by_label("Темп, BPM")).to_have_value("96")
     await pw.expect(page.locator("#brief-time")).to_have_value("3")
+
+
+async def test_admin_can_change_and_reset_lyric_review_settings_independently(studio):
+    await studio.goto("/admin#connections")
+    model = studio.get_by_label("Модель для проверки текста", exact=True)
+    effort = studio.get_by_label("Глубина рассуждения для проверки текста", exact=True)
+    save = studio.get_by_role("button", name="Сохранить настройки")
+    await pw.expect(model).to_have_value(DEFAULTS["OPENROUTER_REVIEW_MODEL"])
+    await pw.expect(effort).to_have_value(DEFAULTS["OPENROUTER_REVIEW_REASONING_EFFORT"])
+    await pw.expect(studio.locator("#source-OPENROUTER_REVIEW_MODEL")).to_have_text("По умолчанию")
+    await model.fill("demo/reviewer")
+    await effort.select_option("minimal")
+    async with studio.expect_request(lambda r: r.url.endswith("/api/admin/settings") and r.method == "PATCH") as request:
+        await save.click()
+    assert (await request.value).post_data_json == {"changes": {
+        "OPENROUTER_REVIEW_MODEL": "demo/reviewer", "OPENROUTER_REVIEW_REASONING_EFFORT": "minimal",
+    }}
+    await pw.expect(studio.locator("#save-status")).to_have_text("Настройки сохранены")
+    await studio.reload()
+    await pw.expect(model).to_have_value("demo/reviewer")
+    await pw.expect(effort).to_have_value("minimal")
+    await pw.expect(studio.get_by_label("Модель для черновиков", exact=True)).to_have_attribute("placeholder", "Внешнее значение")
+    await pw.expect(studio.get_by_label("Глубина рассуждения для черновиков", exact=True)).to_have_value("low")
+
+    await studio.locator('[data-reset="OPENROUTER_REVIEW_REASONING_EFFORT"]').click()
+    await save.click()
+    await pw.expect(studio.locator("#save-status")).to_have_text("Настройки сохранены")
+    await pw.expect(model).to_have_value("demo/reviewer")
+    await pw.expect(effort).to_have_value(DEFAULTS["OPENROUTER_REVIEW_REASONING_EFFORT"])
+    await pw.expect(studio.locator("#source-OPENROUTER_REVIEW_REASONING_EFFORT")).to_have_text("По умолчанию")
+    await model.fill("")
+    async with studio.expect_request(lambda r: r.url.endswith("/api/admin/settings") and r.method == "PATCH") as reset:
+        await save.click()
+    assert (await reset.value).post_data_json == {"changes": {"OPENROUTER_REVIEW_MODEL": None}}
+    await pw.expect(studio.locator("#save-status")).to_have_text("Настройки сохранены")
+    await pw.expect(model).to_have_value(DEFAULTS["OPENROUTER_REVIEW_MODEL"])
 
 
 async def test_custom_accents_follow_the_system_theme_across_pages(studio):

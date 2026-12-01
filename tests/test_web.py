@@ -39,6 +39,17 @@ def draft(client, text):
     return response.json()
 
 
+def reviewed_draft(client, key):
+    deadline = time.monotonic() + 6
+    while time.monotonic() < deadline:
+        drafts = client.get("/api/state").json()["drafts"]
+        saved = next(item for item in drafts if item["id"] == key)
+        if saved["review"] and saved["review"]["status"] == "clean":
+            return saved
+        time.sleep(0.01)
+    pytest.fail(f"Draft {key} never finished lyric review")
+
+
 def jobs_matching(client, condition):
     deadline = time.monotonic() + 6
     while time.monotonic() < deadline:
@@ -196,10 +207,12 @@ def test_approval_freezes_clip_fifo_and_history(tmp_path):
         first = draft(client, "Первая песня")
         second = draft(client, "Вторая песня")
         first_route = f"/api/drafts/{first['id']}"
+        reviewed_draft(client, first["id"])
         upstream.reject = True
         assert client.post(first_route + "/regenerate").status_code == 400
         upstream.reject = False
         assert client.post(first_route + "/regenerate").is_success
+        reviewed_draft(client, first["id"])
 
         raw = io.BytesIO()
         with wave.open(raw, "wb") as audio:
@@ -235,7 +248,8 @@ def test_approval_freezes_clip_fifo_and_history(tmp_path):
         assert client.delete(f"/api/history/{first['id']}").status_code == 400
         upstream.held_tasks.remove(1)
         first_job, _ = jobs_matching(client, lambda jobs: jobs[0]["status"] == "ready" and jobs[1]["status"] == "running")
-        assert first_job["usage"] == {"total_tokens": 600, "cost_usd": "0.0036"}
+        # Three draft requests and two initial lyric checks for the generated texts.
+        assert first_job["usage"] == {"total_tokens": 660, "cost_usd": "0.0038"}
         assert first_job["elapsed_seconds"] >= 0
         assert first_job["duration_seconds"] == pytest.approx(2, abs=0.1)
         assert "payload" not in first_job and lyrics not in str(first_job)
@@ -260,6 +274,7 @@ def test_approval_freezes_clip_fifo_and_history(tmp_path):
         assert variant["id"] != first["id"] and variant["request"] == first["request"]
         assert variant["brief"] == edit["brief"] and variant["missing_reference"] is False
         assert variant["usage"] == {"total_tokens": 0, "cost_usd": "0"}
+        assert variant["review"]["status"] == "pending"
         assert (drafts_before, jobs_before) == (upstream.drafts, len(upstream.submissions))
         assert client.delete("/api/history").is_success
         assert client.post(detail_url + "/variant").status_code == 404
@@ -272,7 +287,11 @@ def test_approval_freezes_clip_fifo_and_history(tmp_path):
         jobs_matching(client, lambda jobs: len(jobs) == 1 and jobs[0]["status"] == "ready")
         assert len(upstream.submissions) == 2
         assert "audio_duration" not in upstream.submissions[1]
-        assert client.get("/api/state").json()["drafts"] == [variant]
+        assert reviewed_draft(client, variant["id"]) == {
+            **variant, "review": {"status": "clean", "findings": []},
+            "usage": {"total_tokens": 30, "cost_usd": "0.0001"},
+        }
+        assert len(client.get("/api/state").json()["drafts"]) == 1
 
     with panel(tmp_path, upstream) as restarted:
         media = f"/api/audio/{second['id']}"
@@ -281,7 +300,7 @@ def test_approval_freezes_clip_fifo_and_history(tmp_path):
         detail = restarted.get(f"/api/history/{second['id']}").json()
         assert "audio_duration" not in detail["payload"]
         assert detail["has_reference"] is False
-        assert detail["usage"] == {"total_tokens": 200, "cost_usd": "0.0012"}
+        assert detail["usage"] == {"total_tokens": 230, "cost_usd": "0.0013"}
         assert restarted.get(f"/api/references/{variant['reference_id']}/audio").content == reference
         assert restarted.get(media).is_success
         assert restarted.delete(f"/api/history/{second['id']}").is_success
@@ -306,6 +325,7 @@ def test_failed_variants_preserve_or_report_the_original_reference(tmp_path, mon
     with panel(tmp_path, upstream) as client:
         login(client)
         legacy = client.post("/api/history/legacy/variant").json()
+        reviewed_draft(client, legacy["id"])
         assert legacy["missing_reference"] and legacy["reference_id"] is None
         assert legacy["brief"]["instrumental"] is False
         copying = threading.Event()
@@ -341,7 +361,7 @@ def test_failed_variants_preserve_or_report_the_original_reference(tmp_path, mon
         jobs_matching(client, lambda jobs: jobs and jobs[0]["progress"] is not None)
         assert upstream.submissions[0]["reference_audio"] == clip.read_bytes()
         assert upstream.submissions[0]["lyrics"] == changed["lyrics"]
-        assert client.get(f"/api/history/{legacy['id']}").json()["usage"] == {"total_tokens": 0, "cost_usd": "0"}
+        assert client.get(f"/api/history/{legacy['id']}").json()["usage"] == {"total_tokens": 30, "cost_usd": "0.0001"}
 
 
 async def test_approval_in_another_tab_includes_inflight_regeneration(tmp_path, monkeypatch):
@@ -372,7 +392,7 @@ async def test_approval_in_another_tab_includes_inflight_regeneration(tmp_path, 
             assert (await regeneration).is_success
             assert (await approval).is_success
         jobs = (await client.get("/api/state")).json()["jobs"]
-        assert len(jobs) == 1 and jobs[0]["usage"] == {"total_tokens": 400, "cost_usd": "0.0024"}
+        assert len(jobs) == 1 and jobs[0]["usage"] == {"total_tokens": 460, "cost_usd": "0.0026"}
 
 
 @pytest.mark.skipif(not shutil.which("ffmpeg"), reason="FFmpeg is required for the HTTP audio flow")

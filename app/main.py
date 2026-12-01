@@ -12,6 +12,7 @@ from fastapi.staticfiles import StaticFiles
 
 from app.admin_settings import router as admin_settings
 from app.config import Settings
+from app.draft_reviews import DraftReviews
 from app.health import Health, ServiceClient
 from app.logs import log_startup, log_task_failure
 from app.presentation import Presentation
@@ -45,6 +46,7 @@ def create_app(settings: Settings | None = None, *, transport=None, poll_interva
                                     account_exists=state.store.account_exists)
                 state.runtime = RuntimeSettings(state, config, http)
                 state.ensure_model = state.runtime.ensure_model
+                state.reviews = DraftReviews(state)
             except (sqlite3.OperationalError, OSError) as exc:
                 # Extended SQLite result codes store the primary code in the low byte.
                 code = getattr(exc, "sqlite_errorcode", 0) & 0xff
@@ -82,6 +84,7 @@ def create_app(settings: Settings | None = None, *, transport=None, poll_interva
             finally:
                 cleaner.cancel()
                 worker.cancel()
+                await state.reviews.close()
                 await health.close()
                 with suppress(asyncio.CancelledError):
                     await cleaner

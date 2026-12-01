@@ -24,6 +24,9 @@ class FakeServices:
         self.reject = False
         self.instrumental = False
         self.drafts = 0
+        self.reviews = []
+        self.review_findings = []
+        self.review_status = 200
         self.submissions = []
         self.held_tasks: set[int] = set()
         self.active = None
@@ -37,11 +40,21 @@ class FakeServices:
         if path == "/api/v1/key":
             return httpx.Response(200, json={"data": {"label": "demo"}})
         if path.startswith("/api/v1/models/") and path.endswith("/endpoints"):
-            params = ["structured_outputs"] if self.supported else []
+            params = ["structured_outputs", "reasoning"] if self.supported else []
             return httpx.Response(200, json={"data": {"endpoints": [{"supported_parameters": params}]}})
         if path == "/api/v1/chat/completions":
+            body = json.loads(request.content)
+            if body["response_format"]["json_schema"]["name"] == "lyric_review":
+                passages = json.loads(body["messages"][-1]["content"])
+                self.reviews.append("\n".join(text for _, text in passages))
+                if self.review_status != 200:
+                    return httpx.Response(self.review_status, json={"error": "Review unavailable"})
+                return httpx.Response(200, json={
+                    "choices": [{"finish_reason": "stop", "message": {"content": json.dumps({"findings": self.review_findings})}}],
+                    "usage": {"total_tokens": 30, "cost": 0.0001},
+                })
             self.drafts += 1
-            instructions = json.loads(request.content)["messages"][0]["content"]
+            instructions = body["messages"][0]["content"]
             instrumental = self.instrumental
             if "the streamer selected instrumental=true" in instructions:
                 instrumental = True

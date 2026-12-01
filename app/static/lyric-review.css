@@ -1,0 +1,32 @@
+#lyrics-field { display: grid; gap: .4rem; }
+.lyric-editor { position: relative; font-size: .86rem; font-weight: 560; }
+#brief-lyrics, #lyric-highlights {
+  margin: 0; padding: .72rem .85rem; font: inherit; line-height: 1.45;
+  letter-spacing: normal; white-space: pre-wrap; overflow-wrap: break-word; tab-size: 8;
+}
+#brief-lyrics { display: block; }
+#lyric-highlights {
+  position: absolute; top: 1px; left: 1px; overflow: hidden;
+  color: transparent; background: transparent; pointer-events: none; user-select: none;
+}
+.lyric-fragment {
+  cursor: pointer; pointer-events: auto; border-radius: .13rem;
+  background: color-mix(in srgb,var(--danger) 22%,transparent);
+  text-decoration: underline solid var(--danger); text-underline-offset: .15em;
+}
+.lyric-fragment:focus-visible { outline: 2px solid var(--accent-detail); outline-offset: 1px; }
+#lyrics-field[data-review="clean"] #brief-lyrics { border-color: light-dark(#337b43,#8fdfa4); }
+#lyrics-field[data-review="changed"] #brief-lyrics { border-color: light-dark(#936100,#f3c96b); }
+#lyrics-field[data-review="flagged"] #brief-lyrics { border-color: var(--danger); }
+.lyric-review-actions { display: flex; align-items: baseline; justify-content: space-between; gap: .3rem .8rem; flex-wrap: wrap; }
+#lyrics-field[data-review="changed"] .lyric-review-actions { justify-content: flex-start; }
+#review-lyrics { padding: .25rem 0; color: var(--accent-detail); }
+#lyric-comment {
+  position: fixed; inset: auto; margin: 0; padding: .85rem 1rem; width: min(22rem,calc(100vw - 1rem));
+  max-height: min(15rem,45vh); overflow: auto; overflow-wrap: anywhere;
+  border: 1px solid var(--line); border-radius: .55rem; background: var(--panel); color: var(--text);
+  box-shadow: 0 .4rem 1.3rem #0005; line-height: 1.45;
+}
+#lyric-comment p { margin: .35rem 0; }
+#lyric-comment a { color: var(--accent-detail); font-size: .85rem; }
+#lyric-comment button { display: block; margin-top: .55rem; padding: .25rem 0; }

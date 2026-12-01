@@ -1,15 +1,24 @@
 import re
 from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field, StringConstraints, model_validator
 
 
 Tempo = Annotated[int, Field(ge=60, le=180)]
 MIN_DURATION = 10
 MAX_DURATION = 600
+MAX_LYRICS_LENGTH = 20000
 Duration = Annotated[int, Field(ge=MIN_DURATION, le=MAX_DURATION)] | None
 Meter = Literal["2", "3", "4", "6"]
 SECTION_TAG = re.compile(r"\[[^\]\n]*\]")
+
+
+def normalize_newlines(text: str) -> str:
+    return text.replace("\r\n", "\n").replace("\r", "\n")
+
+
+Lyrics = Annotated[str, StringConstraints(strict=True, strip_whitespace=False, max_length=MAX_LYRICS_LENGTH),
+                   AfterValidator(normalize_newlines)]
 
 
 class EditableBrief(BaseModel):
@@ -22,7 +31,7 @@ class EditableBrief(BaseModel):
     time: Meter = "4"
     duration: Duration = None
     instrumental: bool = False
-    lyrics: str = Field(max_length=20000)
+    lyrics: Lyrics
     language: Literal["ru", "en"]
 
     @model_validator(mode="before")

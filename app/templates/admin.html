@@ -93,10 +93,14 @@
               <div class="panel stack">
                 <h2>OpenRouter</h2>
                 {{ setting('OPENROUTER_API_KEY', 'Ключ API OpenRouter', 'password') }}
+                {% set reasoning_levels = [('none','none'),('minimal','minimal'),('low','low'),('medium','medium'),('high','high'),('xhigh','xhigh'),('max','max')] %}
                 <div class="settings-grid">
-                  {{ setting('OPENROUTER_MODEL', 'Модель OpenRouter') }}
-                  {{ setting('OPENROUTER_REASONING_EFFORT', 'Глубина рассуждения', choices=[('none','none'),('minimal','minimal'),('low','low'),('medium','medium'),('high','high'),('xhigh','xhigh'),('max','max')]) }}
+                  {{ setting('OPENROUTER_MODEL', 'Модель для черновиков') }}
+                  {{ setting('OPENROUTER_REASONING_EFFORT', 'Глубина рассуждения для черновиков', choices=reasoning_levels) }}
+                  {{ setting('OPENROUTER_REVIEW_MODEL', 'Модель для проверки текста') }}
+                  {{ setting('OPENROUTER_REVIEW_REASONING_EFFORT', 'Глубина рассуждения для проверки текста', choices=reasoning_levels) }}
                 </div>
+                <p class="hint">Для проверки текста есть отдельные значения по умолчанию. Сброс вернёт настройку контейнера, а если она пуста — встроенное значение для проверки.</p>
               </div>
               <div class="panel stack">
                 <h2>Сервер</h2>

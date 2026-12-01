@@ -3,6 +3,8 @@ import logging
 import pytest
 
 from app.logs import filter_access_log, log_startup
+from tests.test_lyric_review_flow import signed_in, wait_review
+from tests.test_studios import make_draft
 
 
 @pytest.mark.parametrize(("method", "path", "status", "level", "visible"), [
@@ -31,3 +33,20 @@ def test_startup_identifies_published_build(monkeypatch, caplog):
     with caplog.at_level(logging.INFO, logger=logger.name):
         log_startup()
     assert caplog.messages == ["Запуск панели. Версия v1.2.3, коммит " + "e0" * 20]
+
+
+async def test_failed_lyric_review_logs_its_reason_without_private_content(tmp_path, upstream, monkeypatch, caplog):
+    upstream.review_findings = [{"quote": "private provider quote", "source": "", "before": "", "after": "", "scope": "one",
+                                 "reason": "private provider explanation", "basis": "twitch"}]
+    logger = logging.getLogger("uvicorn.error.panel.reviews")
+    monkeypatch.setattr(logger, "handlers", [caplog.handler])
+    monkeypatch.setattr(logger, "propagate", False)
+    with caplog.at_level(logging.WARNING, logger=logger.name):
+        async with signed_in(tmp_path, upstream) as (_, client):
+            draft = await make_draft(client, "private song request")
+            state = await wait_review(client, draft["id"], "error")
+    detail = state["review"]["detail"]
+    assert "сопоставить" in detail and state["review"]["findings"] == []
+    assert any(draft["id"] in message and detail in message for message in caplog.messages)
+    for private in ["private", "router-test", draft["brief"]["lyrics"].splitlines()[1]]:
+        assert private not in detail and private not in caplog.text
