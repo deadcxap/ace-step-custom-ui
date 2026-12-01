@@ -142,16 +142,36 @@ class OpenRouter:
 
     async def review_lyrics(self, lyrics: str, *, on_usage: Callable[[Usage], None] | None = None) -> list[dict]:
         lines = normalize_newlines(lyrics).split("\n")
+        numbered_lines = list(enumerate(lines, start=1))
         messages = [{"role": "system", "content": self.review_prompt},
-                    {"role": "user", "content": json.dumps(lines, ensure_ascii=False)}]
+                    {"role": "user", "content": json.dumps(numbered_lines, ensure_ascii=False, separators=(",", ":"))}]
         reply = await self._completion(messages, "lyric_review", LyricReviewReply, on_usage)
         try:
+            if reply.get("error"):
+                raise OpenRouterError("OpenRouter сообщил об ошибке во время проверки.")
             choice = reply["choices"][0]
-            message = choice["message"]
-            if (choice.get("finish_reason") != "stop" or message.get("refusal")
-                    or reply.get("error") or choice.get("error")):
-                raise ValueError("Incomplete review")
-            review = LyricReviewReply.model_validate_json(message["content"])
+            if choice.get("error"):
+                raise OpenRouterError("OpenRouter сообщил об ошибке во время проверки.")
+            finish = choice.get("finish_reason")
+            if finish == "length":
+                raise OpenRouterError("Модель исчерпала лимит токенов ответа во время проверки.")
+            message = choice.get("message") or {}
+            if finish == "content_filter" or message.get("refusal"):
+                raise OpenRouterError("Модель отказалась проверять этот текст.")
+            if finish != "stop":
+                raise OpenRouterError("OpenRouter не подтвердил завершение ответа модели.")
+            content = message["content"]
+        except (TypeError, KeyError, IndexError, AttributeError):
+            raise OpenRouterError("OpenRouter вернул ответ без результата проверки.") from None
+        try:
+            data = json.loads(content)
+        except (ValueError, TypeError, RecursionError):
+            raise OpenRouterError("Модель вернула результат проверки с ошибкой в JSON.") from None
+        try:
+            review = LyricReviewReply.model_validate(data)
+        except ValueError:
+            raise OpenRouterError("Модель вернула замечания в неверном формате.") from None
+        try:
             return review.verified_findings(lines)
-        except (ValueError, TypeError, KeyError, IndexError, AttributeError):
-            raise OpenRouterError("Проверка текста не завершилась. Попробуйте проверить ещё раз.") from None
+        except ValueError:
+            raise OpenRouterError("Не удалось сопоставить замечания модели с фрагментами текста песни.") from None

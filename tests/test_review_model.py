@@ -41,7 +41,7 @@ async def test_review_sends_full_context_and_anchors_repeated_quotes_to_the_righ
         assert not item["additionalProperties"]
         system, user = body["messages"]
         assert system["role"] == "system" and user["role"] == "user"
-        assert json.loads(user["content"]) == ["[Verse]", LINE, "", "[Chorus]", LINE]
+        assert json.loads(user["content"]) == [[1, "[Verse]"], [2, LINE], [3, ""], [4, "[Chorus]"], [5, LINE]]
         return httpx.Response(200, json=completed([later, FINDING, first]))
 
     usage = []
@@ -59,29 +59,48 @@ async def test_completed_review_with_no_findings():
         assert await OpenRouter(http, "example/model", "test", "low").review_lyrics(LYRICS) == []
 
 
-@pytest.mark.parametrize("reply", [
-    completed([], finish="length"),
-    completed([], finish="content_filter"),
-    completed([], finish=None),
-    completed([], refusal="provider details"),
-    completed([], content="invalid JSON from provider"),
-    completed([], content="{}"),
-    {**completed([]), "error": {"message": "provider details"}},
-    {"choices": [{**completed([])["choices"][0], "error": {"message": "provider details"}}]},
-    completed([{**FINDING, "line": 3}]),  # blank line
-    completed([{**FINDING, "line": 6}]),  # outside the song
-    completed([{**FINDING, "line": "2"}]),
-    completed([{**FINDING, "quote": "ЭХО"}]),
-    completed([{**FINDING, "quote": "Эхо, эхо\nэхо"}]),
-    completed([{**FINDING, "quote": " "}]),
-    completed([{**FINDING, "reason": " "}]),
-    completed([{**FINDING, "occurrence": 0}]),
-    completed([{**FINDING, "occurrence": 3}]),
-    completed([{**FINDING, "basis": "provider details"}]),
-    completed([FINDING, {**FINDING, "quote": "хо", "occurrence": 3}]),
-    completed([FINDING, FINDING]),
+@pytest.mark.parametrize(("line", "occurrence"), [(2, 1), (12, 1), (4, 2)])
+async def test_unique_exact_quote_survives_a_wrong_model_position_in_one_call(line, occurrence):
+    song = "[Verse]\nТихий город\n\nТолько здесь звучит флейта"
+    finding = {**FINDING, "line": line, "occurrence": occurrence, "quote": "звучит флейта"}
+    calls = []
+
+    def send(request):
+        calls.append(request)
+        return httpx.Response(200, json=completed([finding]))
+
+    charges = []
+    async with httpx.AsyncClient(transport=httpx.MockTransport(send)) as http:
+        result = await OpenRouter(http, "example/model", "test", "low").review_lyrics(song, on_usage=charges.append)
+    assert result == [{**finding, "line": 4, "occurrence": 1}]
+    assert len(calls) == len(charges) == 1
+
+
+@pytest.mark.parametrize(("reply", "diagnostic"), [
+    (completed([], finish="length"), "лимит токенов ответа"),
+    (completed([], finish="content_filter"), "отказалась проверять"),
+    (completed([], finish=None), "не подтвердил завершение"),
+    (completed([], finish="provider details"), "не подтвердил завершение"),
+    (completed([], refusal="provider details"), "отказалась проверять"),
+    (completed([], content="invalid JSON from provider"), "ошибкой в JSON"),
+    (completed([], content="{}"), "неверном формате"),
+    ({"choices": []}, "без результата проверки"),
+    ({"error": {"message": "provider details"}}, "сообщил об ошибке"),
+    ({"choices": [{**completed([])["choices"][0], "error": {"message": "provider details"}}]}, "сообщил об ошибке"),
+    (completed([{**FINDING, "line": 3}]), "сопоставить"),  # blank line
+    (completed([{**FINDING, "line": 6}]), "сопоставить"),  # outside the song
+    (completed([{**FINDING, "line": "2"}]), "неверном формате"),
+    (completed([{**FINDING, "quote": "ЭХО"}]), "сопоставить"),
+    (completed([{**FINDING, "quote": "Эхо, эхо\nэхо"}]), "сопоставить"),
+    (completed([{**FINDING, "quote": " "}]), "сопоставить"),
+    (completed([{**FINDING, "reason": " "}]), "сопоставить"),
+    (completed([{**FINDING, "occurrence": 0}]), "неверном формате"),
+    (completed([{**FINDING, "occurrence": 3}]), "сопоставить"),
+    (completed([{**FINDING, "basis": "provider details"}]), "неверном формате"),
+    (completed([FINDING, {**FINDING, "quote": "хо", "occurrence": 3}]), "сопоставить"),
+    (completed([FINDING, FINDING]), "сопоставить"),
 ])
-async def test_unusable_or_partial_review_is_never_reported_as_success(reply):
+async def test_unusable_or_partial_review_is_never_reported_as_success(reply, diagnostic):
     calls = []
     charges = []
 
@@ -91,7 +110,7 @@ async def test_unusable_or_partial_review_is_never_reported_as_success(reply):
 
     async with httpx.AsyncClient(transport=httpx.MockTransport(send)) as http:
         router = OpenRouter(http, "example/model", "test", "low")
-        with pytest.raises(OpenRouterError, match="Проверка текста не завершилась") as error:
+        with pytest.raises(OpenRouterError, match=diagnostic) as error:
             await router.review_lyrics(LYRICS, on_usage=charges.append)
     assert "provider" not in str(error.value)
     assert len(calls) == len(charges) == 1

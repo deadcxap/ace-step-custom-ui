@@ -59,8 +59,8 @@ class DraftReviews:
             result = {"status": "flagged" if findings else "clean", "findings": findings}
         except Exception as exc:
             # Provider failures must leave the streamer able to edit, retry or approve.
-            logger.warning("Проверка текста черновика %s не удалась (%s).", key, type(exc).__name__)
             detail = str(exc) if isinstance(exc, OpenRouterError) else "Не удалось проверить текст через OpenRouter."
+            logger.warning("Ошибка проверки текста черновика %s. %s", key, detail)
             result = {"status": "error", "findings": [], "detail": detail}
         return result if store.finish_review(key, ticket, result, charges) else None
 
