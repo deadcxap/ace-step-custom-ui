@@ -4,6 +4,7 @@ import asyncio
 import logging
 from uuid import uuid4
 
+from app.clients.openrouter import OpenRouterError
 from app.storage import lyrics_hash
 
 
@@ -50,16 +51,17 @@ class DraftReviews:
             return None
         charges = []
         try:
-            await self.state.ensure_model()
+            client = await self.state.runtime.ensure_review_model()
             if not store.begin_review_call(key, ticket):
                 return None
             with self.state.health.drafting():
-                findings = await self.state.llm.review_lyrics(lyrics, on_usage=charges.append)
+                findings = await client.review_lyrics(lyrics, on_usage=charges.append)
             result = {"status": "flagged" if findings else "clean", "findings": findings}
         except Exception as exc:
             # Provider failures must leave the streamer able to edit, retry or approve.
             logger.warning("Проверка текста черновика %s не удалась (%s).", key, type(exc).__name__)
-            result = {"status": "error", "findings": [], "detail": "Не удалось проверить текст через OpenRouter."}
+            detail = str(exc) if isinstance(exc, OpenRouterError) else "Не удалось проверить текст через OpenRouter."
+            result = {"status": "error", "findings": [], "detail": detail}
         return result if store.finish_review(key, ticket, result, charges) else None
 
     async def before_approval(self, store, key, brief):

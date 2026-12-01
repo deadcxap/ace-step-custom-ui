@@ -90,7 +90,10 @@ from scheduling. Queue and history are private to the signed-in studio.
   of the host data directory. The public deployment guide is for Docker.
 - `ACE_API_KEY` and `OPENROUTER_API_KEY` stay on the backend. The browser
   never talks to ACE-Step or OpenRouter directly; audio is proxied.
-- The OpenRouter model inherits `OPENROUTER_MODEL` unless the admin saves an override.
+- Song briefs use `OPENROUTER_MODEL`. Lyric checks use `OPENROUTER_REVIEW_MODEL`
+  and `OPENROUTER_REVIEW_REASONING_EFFORT`, defaulting to `openai/gpt-6-luna`
+  and `low` on new and upgraded installations. The admin can override these
+  settings independently. Both tasks use the same OpenRouter API key.
 - ACE-Step handles one job at a time: the app owns the queue and submits
   the next job only when the previous one has finished or failed.
 - Handle LLM errors, rejected requests, an unreachable ACE-Step server, failed

@@ -150,7 +150,7 @@ async def test_late_review_cannot_restore_findings_after_edit(tmp_path, upstream
     upstream.review_findings = [FINDING]
     async with signed_in(tmp_path, upstream) as (app, client):
         started, release, finished = asyncio.Event(), asyncio.Event(), asyncio.Event()
-        review = app.state.llm.review_lyrics
+        review = app.state.runtime.review_client.review_lyrics
         updated_lyrics = "Кот поёт совсем другие слова"
 
         async def hold_original(lyrics, **kwargs):
@@ -163,7 +163,7 @@ async def test_late_review_cannot_restore_findings_after_edit(tmp_path, upstream
             finally:
                 finished.set()
 
-        monkeypatch.setattr(app.state.llm, "review_lyrics", hold_original)
+        monkeypatch.setattr(app.state.runtime.review_client, "review_lyrics", hold_original)
         async with asyncio.timeout(5):
             song = await make_draft(client, "Первое выступление")
             key = song["id"]
@@ -195,7 +195,7 @@ async def test_direct_approval_waits_for_review_of_exact_submitted_words(tmp_pat
         edited = {**song["brief"], "lyrics": "[Verse]\nКот проспал новую репетицию"}
         upstream.review_findings = [FINDING]
         started, release = asyncio.Event(), asyncio.Event()
-        review = app.state.llm.review_lyrics
+        review = app.state.runtime.review_client.review_lyrics
 
         async def hold_approval_review(lyrics, **kwargs):
             assert lyrics == edited["lyrics"]
@@ -203,7 +203,7 @@ async def test_direct_approval_waits_for_review_of_exact_submitted_words(tmp_pat
             await release.wait()
             return await review(lyrics, **kwargs)
 
-        monkeypatch.setattr(app.state.llm, "review_lyrics", hold_approval_review)
+        monkeypatch.setattr(app.state.runtime.review_client, "review_lyrics", hold_approval_review)
         async with asyncio.timeout(5):
             approval = asyncio.create_task(client.post(f"/api/drafts/{key}/approve", json={"brief": edited}))
             try:
@@ -229,14 +229,14 @@ async def test_approval_preserves_style_changed_in_another_tab_while_reviewing(t
         words = {**song["brief"], "lyrics": "Мы переписали этот припев"}
         (await client.put(path, json={"brief": words})).raise_for_status()
         started, release = asyncio.Event(), asyncio.Event()
-        review = app.state.llm.review_lyrics
+        review = app.state.runtime.review_client.review_lyrics
 
         async def hold_review(lyrics, **kwargs):
             started.set()
             await release.wait()
             return await review(lyrics, **kwargs)
 
-        monkeypatch.setattr(app.state.llm, "review_lyrics", hold_review)
+        monkeypatch.setattr(app.state.runtime.review_client, "review_lyrics", hold_review)
         async with (
             asyncio.timeout(5),
             httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://panel.test",
@@ -288,7 +288,7 @@ async def test_discard_while_checking_model_skips_the_paid_review(tmp_path, upst
             started.set()
             await release.wait()
 
-        monkeypatch.setattr(app.state, "ensure_model", hold_model_check)
+        monkeypatch.setattr(app.state.runtime, "ensure_review_model", hold_model_check)
         async with asyncio.timeout(5):
             retry = asyncio.create_task(client.post(path + "/review", json={"lyrics": song["brief"]["lyrics"]}))
             try:

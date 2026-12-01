@@ -15,6 +15,8 @@ class Settings:
     effort: str = ""
     forwarded_allow_ips: str = ""
     log_level: str = ""
+    review_model: str = ""
+    review_effort: str = ""
 
     @classmethod
     def from_env(cls):
@@ -27,4 +29,6 @@ class Settings:
             os.getenv("ADMIN_USERNAME", ""), os.getenv("ADMIN_PASSWORD", ""),
             os.getenv("OPENROUTER_REASONING_EFFORT", ""), os.getenv("FORWARDED_ALLOW_IPS", ""),
             os.getenv("UVICORN_LOG_LEVEL", ""),
+            review_model=os.getenv("OPENROUTER_REVIEW_MODEL", ""),
+            review_effort=os.getenv("OPENROUTER_REVIEW_REASONING_EFFORT", ""),
         )

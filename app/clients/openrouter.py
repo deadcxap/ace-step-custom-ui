@@ -50,10 +50,11 @@ class OpenRouter:
         self.model = model
         self.headers = {"Authorization": f"Bearer {api_key}"}
         self.effort = effort
+        self.send_reasoning = True
         self.prompt = PROMPT.read_text(encoding="utf-8")
         self.review_prompt = REVIEW_PROMPT.read_text(encoding="utf-8")
 
-    async def check_model(self) -> None:
+    async def check_model(self, *, for_review: bool = False) -> None:
         author, _, slug = self.model.partition("/")
         if not author or not slug:
             raise OpenRouterError("Укажите идентификатор модели OpenRouter в формате автор/модель.")
@@ -61,17 +62,24 @@ class OpenRouter:
         try:
             response = await self.http.get(url, headers=self.headers, timeout=8)
             if response.status_code == 404:
-                raise OpenRouterError("OpenRouter не нашёл настроенную модель. Проверьте OPENROUTER_MODEL.")
+                raise OpenRouterError("OpenRouter не нашёл выбранную модель. Проверьте её идентификатор в настройках.")
             response.raise_for_status()
         except httpx.HTTPError:
             raise OpenRouterError("Не удалось проверить модель OpenRouter. Проверьте подключение и ключ API.") from None
         try:
             endpoints = response.json()["data"]["endpoints"]
-            supported = any("structured_outputs" in (item.get("supported_parameters") or []) for item in endpoints)
+            parameters = [item.get("supported_parameters") or [] for item in endpoints]
+            schema_providers = [params for params in parameters if "structured_outputs" in params]
         except (ValueError, TypeError, KeyError, AttributeError):
             raise OpenRouterError("OpenRouter вернул некорректное описание модели.") from None
-        if not supported:
+        if not schema_providers:
             raise OpenRouterError("У модели OpenRouter нет провайдера с поддержкой структурированных ответов.")
+        if for_review:
+            has_reasoning = any("reasoning" in params for params in schema_providers)
+            if not has_reasoning and self.effort != "none":
+                raise OpenRouterError("Модель проверки не поддерживает настройку рассуждения вместе со структурированным ответом. Выберите уровень none или другую модель.")
+            # With none, models without a reasoning parameter can still serve strict JSON.
+            self.send_reasoning = has_reasoning
 
     async def _completion(self, messages: list[dict], name: str, model: type[BaseModel],
                           on_usage: Callable[[Usage], None] | None):
@@ -79,12 +87,13 @@ class OpenRouter:
             "model": self.model,
             "messages": messages,
             "provider": {"require_parameters": True},
-            "reasoning": {"effort": self.effort},
             "response_format": {
                 "type": "json_schema",
                 "json_schema": {"name": name, "strict": True, "schema": model.model_json_schema()},
             },
         }
+        if self.send_reasoning:
+            body["reasoning"] = {"effort": self.effort}
         try:
             response = await self.http.post(
                 f"{BASE_URL}/chat/completions", headers=self.headers, json=body, timeout=45

@@ -147,7 +147,8 @@
       const isColor = colorInputs.includes(input);
       const value = isColor ? input.value.toLowerCase() : input.value;
       const original = originalInput(input);
-      setChange(input.id, value, value === (isColor ? original.toLowerCase() : original));
+      const clearReviewModel = input.id === "OPENROUTER_REVIEW_MODEL" && value === "";
+      setChange(input.id, clearReviewModel ? null : value, value === (isColor ? original.toLowerCase() : original));
       if (isColor) showAccent(input);
       if (input.id === "PROJECT_CAPTION") el("hide-caption").checked = false;
     });
