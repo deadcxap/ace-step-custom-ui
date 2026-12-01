@@ -1,7 +1,6 @@
 import os
 from dataclasses import dataclass, field
 from pathlib import Path
-from urllib.parse import urlsplit
 
 
 @dataclass(frozen=True)
@@ -13,20 +12,19 @@ class Settings:
     model: str
     username: str
     password: str = field(repr=False)
-    effort: str = "low"
+    effort: str = ""
+    forwarded_allow_ips: str = ""
+    log_level: str = ""
 
     @classmethod
     def from_env(cls):
-        required = ("ACE_API_URL", "ACE_API_KEY", "OPENROUTER_API_KEY",
-                    "OPENROUTER_MODEL", "ADMIN_USERNAME", "ADMIN_PASSWORD")
-        missing = [name for name in required if not os.environ.get(name)]
-        if missing:
-            raise RuntimeError("Заполните настройки контейнера: " + ", ".join(missing))
-        url, ace_key, router_key, model, username, password = (os.environ[name] for name in required)
-        parts = urlsplit(url)
-        if parts.scheme not in {"http", "https"} or not parts.hostname or parts.username or parts.query or parts.fragment:
-            raise RuntimeError("Проверьте адрес ACE_API_URL.")
+        # Effective values, including settings saved by the admin, are resolved
+        # after opening the data volume. An empty environment can be a valid fallback.
         return cls(
-            Path(os.environ.get("DATA_DIR", "data")).resolve(), url.rstrip("/"), ace_key,
-            router_key, model, username, password, os.getenv("OPENROUTER_REASONING_EFFORT") or "low",
+            Path(os.environ.get("DATA_DIR", "data")).resolve(),
+            os.getenv("ACE_API_URL", ""), os.getenv("ACE_API_KEY", ""),
+            os.getenv("OPENROUTER_API_KEY", ""), os.getenv("OPENROUTER_MODEL", ""),
+            os.getenv("ADMIN_USERNAME", ""), os.getenv("ADMIN_PASSWORD", ""),
+            os.getenv("OPENROUTER_REASONING_EFFORT", ""), os.getenv("FORWARDED_ALLOW_IPS", ""),
+            os.getenv("UVICORN_LOG_LEVEL", ""),
         )

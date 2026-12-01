@@ -1,31 +1,50 @@
 import asyncio
 import logging
-import secrets
+from dataclasses import dataclass
 from functools import reduce
 from pathlib import Path
-from typing import Literal
+from typing import Annotated, Literal
 from weakref import WeakValueDictionary
 from urllib.parse import parse_qsl, urlsplit
 
-from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
+from fastapi import Depends, FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, RedirectResponse
 from fastapi.templating import Jinja2Templates
 from pydantic import BaseModel, StrictBool
 from starlette.types import Receive, Scope, Send
 
+from app.accounts import attach_account_routes
 from app.briefs import Brief, EditableBrief
 from app.clients.openrouter import OpenRouterError
 from app.login_throttle import LoginThrottle
+from app.references import References
 from app.sources.manual import ManualRequest
-from app.song_catalog import song_catalog
-from app.storage import SESSION_SECONDS
+from app.storage import AccountConflict, SESSION_SECONDS, SessionExpired, StudioStorage
 from app.usage import add_usage, empty_usage
 
-templates = Jinja2Templates(directory=Path(__file__).parent / "templates")
+templates = Jinja2Templates(directory=Path(__file__).parent / "templates", context_processors=[
+    lambda request: {"branding": request.app.state.presentation.branding()},
+])
 COOKIE = "ace_session"
 MAX_LOGIN_BYTES = 8 * 1024
 logger = logging.getLogger("uvicorn.error.panel.drafts")
+
+
+@dataclass(frozen=True)
+class Studio:
+    owner: str
+    store: StudioStorage
+    refs: References
+
+
+async def current_studio(request: Request) -> Studio:
+    owner = request.state.user["id"]
+    state = request.app.state
+    return Studio(owner, state.store.for_user(owner), state.refs.for_user(owner))
+
+
+SignedInStudio = Annotated[Studio, Depends(current_studio)]
 
 
 class DraftEdit(BaseModel):
@@ -89,6 +108,8 @@ class TrackResponse(FileResponse):
 def attach_routes(app: FastAPI):
     state = app.state
     login_throttle = LoginThrottle()
+    login_lock = asyncio.Lock()
+    attach_account_routes(app, COOKIE)
     # An approval must include charges from any regeneration already in flight.
     draft_locks: WeakValueDictionary[str, asyncio.Lock] = WeakValueDictionary()
 
@@ -101,10 +122,17 @@ def attach_routes(app: FastAPI):
                     (origin and urlsplit(origin).netloc != request.headers.get("host"))):
                 return JSONResponse({"detail": "Откройте панель и повторите действие."}, status_code=403)
         if path not in {"/login", "/robots.txt"} and not path.startswith("/static/"):
-            if not state.store.authenticated(request.cookies.get(COOKIE)):
+            user = state.store.session_user(request.cookies.get(COOKIE))
+            if not user:
                 if path.startswith("/api/"):
                     return JSONResponse({"detail": "Войдите в панель."}, status_code=401)
                 return RedirectResponse("/login", status_code=303)
+            if request.headers.get("x-studio-id", user["id"]) != user["id"]:
+                return JSONResponse({"detail": "Активная студия изменилась. Обновите страницу."},
+                                    status_code=409, headers={"X-Studio-Changed": "1"})
+            if not user["is_admin"] and (path in {"/admin", "/api/admin"} or path.startswith(("/admin/", "/api/admin/"))):
+                return JSONResponse({"detail": "Требуются права администратора."}, status_code=403)
+            request.state.user = user
         response = await call_next(request)
         if not path.startswith("/static/"):
             response.headers["Cache-Control"] = "private, no-store"
@@ -116,7 +144,18 @@ def attach_routes(app: FastAPI):
 
     @app.exception_handler(RequestValidationError)
     async def invalid_fields(request, exc):
+        if request.url.path.startswith("/api/admin/users"):
+            return JSONResponse({"detail": "Проверьте логин и пароль. Новый пароль должен содержать не менее 8 символов."},
+                                status_code=422)
         return JSONResponse({"detail": "Проверьте заполненные поля, темп и длительность."}, status_code=422)
+
+    @app.exception_handler(AccountConflict)
+    async def account_conflict(request, exc):
+        return JSONResponse({"detail": str(exc)}, status_code=409)
+
+    @app.exception_handler(SessionExpired)
+    async def session_expired(request, exc):
+        return JSONResponse({"detail": str(exc)}, status_code=401)
 
     @app.exception_handler(ValueError)
     async def business_error(request, exc):
@@ -128,7 +167,7 @@ def attach_routes(app: FastAPI):
 
     @app.get("/login")
     async def login_page(request: Request):
-        if state.store.authenticated(request.cookies.get(COOKIE)):
+        if state.store.session_user(request.cookies.get(COOKIE)):
             return RedirectResponse("/", status_code=303)
         return templates.TemplateResponse(request=request, name="login.html", context={"error": None})
 
@@ -136,24 +175,23 @@ def attach_routes(app: FastAPI):
     async def login(request: Request):
         username, password = await read_login_credentials(request)
         source = request.client.host if request.client else "unknown"
-        # Keep the limit check and credential outcome together on the single HTTP worker.
-        retry_after = login_throttle.retry_after(source)
-        if retry_after:
-            return templates.TemplateResponse(
-                request=request, name="login.html", status_code=429, headers={"Retry-After": str(retry_after)},
-                context={"error": f"Слишком много попыток входа. Повторите через {retry_after} с."},
-            )
-        correct_name = secrets.compare_digest(username.encode(), state.config.username.encode())
-        correct_password = secrets.compare_digest(password.encode(), state.config.password.encode())
-        if not (correct_name and correct_password):
-            login_throttle.record_failure(source)
-            return templates.TemplateResponse(request=request, name="login.html", status_code=401,
-                                              context={"error": "Проверьте логин и пароль."})
-        login_throttle.record_success(source)
+        # Serialize admission and recording while password verification runs off the event loop.
+        async with login_lock:
+            retry_after = login_throttle.retry_after(source)
+            if retry_after:
+                return templates.TemplateResponse(
+                    request=request, name="login.html", status_code=429, headers={"Retry-After": str(retry_after)},
+                    context={"error": f"Слишком много попыток входа. Повторите через {retry_after} с."},
+                )
+            token = await asyncio.to_thread(state.store.login, username, password)
+            if token is None:
+                login_throttle.record_failure(source)
+                return templates.TemplateResponse(request=request, name="login.html", status_code=401,
+                                                  context={"error": "Проверьте логин и пароль."})
+            login_throttle.record_success(source)
         response = RedirectResponse("/", status_code=303)
-        response.set_cookie(COOKIE, state.store.new_session(), max_age=SESSION_SECONDS,
-                            httponly=True, samesite="strict",
-                            secure=request.url.scheme == "https" or request.headers.get("x-forwarded-proto") == "https")
+        response.set_cookie(COOKIE, token, max_age=SESSION_SECONDS, httponly=True, samesite="strict",
+                            secure=request.url.scheme == "https")
         return response
 
     @app.post("/logout")
@@ -165,12 +203,17 @@ def attach_routes(app: FastAPI):
 
     @app.get("/")
     async def panel(request: Request):
-        return templates.TemplateResponse(request=request, name="index.html", context={"song_catalog": song_catalog()})
+        return templates.TemplateResponse(request=request, name="index.html",
+                                          context={"song_catalog": state.presentation.catalog()})
+
+    @app.get("/admin")
+    async def global_settings(request: Request):
+        return templates.TemplateResponse(request=request, name="admin.html")
 
     @app.get("/api/state")
-    async def current_state():
-        return {"drafts": state.store.drafts(), "jobs": state.queue.state(), "presets": state.refs.presets(),
-                "settings": state.store.settings(), "model_error": state.model_error,
+    async def current_state(studio: SignedInStudio):
+        return {"drafts": studio.store.drafts(), "jobs": state.queue.state(studio.owner), "presets": studio.refs.presets(),
+                "settings": studio.store.settings(), "model_error": state.model_error,
                 "health": state.health.snapshot()}
 
     @app.get("/api/health")
@@ -182,47 +225,48 @@ def attach_routes(app: FastAPI):
         logger.info("%s через OpenRouter.", operation)
         try:
             await state.ensure_model()
-            return (await state.llm.generate(text, on_usage=on_usage, instrumental=instrumental)).model_dump()
+            with state.health.drafting():
+                return (await state.llm.generate(text, on_usage=on_usage, instrumental=instrumental)).model_dump()
         except OpenRouterError as exc:
             logger.warning("%s не удалось. %s", operation, exc)
             raise
 
-    def draft_or_404(key):
-        draft = state.store.draft(key)
+    def draft_or_404(studio, key):
+        draft = studio.store.draft(key)
         if draft is None:
             raise HTTPException(404, "Черновик уже закрыт.")
         return draft
 
-    def selected_reference(key):
+    def selected_reference(studio, key):
         if key is None:
             return None
-        path = state.refs.path(key)
+        path = studio.refs.path(key)
         if path is None:
             raise HTTPException(404, "Аудиореференс не найден. Выберите фрагмент заново.")
         return path
 
     @app.post("/api/drafts", status_code=201)
-    async def new_draft(payload: ManualRequest):
+    async def new_draft(studio: SignedInStudio, payload: ManualRequest):
         samples = []
         brief = await generate(payload.request, samples.append)
         usage = reduce(add_usage, samples, empty_usage()) if samples else None
-        draft = state.store.create_draft(payload.request, brief, usage=usage)
+        draft = studio.store.create_draft(payload.request, brief, usage=usage)
         logger.info("Создан черновик %s.", draft["id"])
         return draft
 
     @app.post("/api/drafts/{key}/regenerate")
-    async def regenerate(key: str, payload: DraftRegeneration | None = None):
+    async def regenerate(studio: SignedInStudio, key: str, payload: DraftRegeneration | None = None):
         async with draft_locks.setdefault(key, asyncio.Lock()):
-            draft = draft_or_404(key)
+            draft = draft_or_404(studio, key)
             saved = draft["brief"]
             instrumental = payload.instrumental if payload is not None else saved.get("instrumental", False)
-            brief = await generate(draft["request"], lambda sample: state.store.add_usage(key, sample),
+            brief = await generate(draft["request"], lambda sample: studio.store.add_usage(key, sample),
                                    key, instrumental=instrumental)
             if brief["instrumental"]:
                 # Regenerate the arrangement while retaining words hidden by the editor.
                 brief["lyrics"] = saved["lyrics"]
                 brief["language"] = saved.get("language", brief["language"])
-            updated = state.store.update_draft(key, brief, draft["reference_id"], draft["revision"])
+            updated = studio.store.update_draft(key, brief, draft["reference_id"], draft["revision"])
             if updated is None:
                 logger.warning("Черновик %s успели изменить или закрыть во время пересоздания.", draft["id"])
                 raise HTTPException(409, "Черновик изменился во время генерации. Откройте его снова.")
@@ -230,89 +274,89 @@ def attach_routes(app: FastAPI):
             return updated
 
     @app.put("/api/drafts/{key}")
-    async def update(key: str, payload: DraftEdit):
-        selected_reference(payload.reference_id)
-        draft = state.store.update_draft(key, payload.brief.model_dump(), payload.reference_id)
+    async def update(studio: SignedInStudio, key: str, payload: DraftEdit):
+        selected_reference(studio, payload.reference_id)
+        draft = studio.store.update_draft(key, payload.brief.model_dump(), payload.reference_id)
         if draft is None:
             raise HTTPException(404, "Черновик уже закрыт.")
         return draft
 
     @app.post("/api/drafts/{key}/approve")
-    async def approve(key: str, payload: DraftApproval):
+    async def approve(studio: SignedInStudio, key: str, payload: DraftApproval):
         async with draft_locks.setdefault(key, asyncio.Lock()):
-            draft = state.store.draft(key)
+            draft = studio.store.draft(key)
             if draft is None:
-                if any(job["id"] == key for job in state.queue.state()):
+                if any(job["id"] == key for job in state.queue.state(studio.owner)):
                     return {"ok": True, "id": key}
                 raise HTTPException(404, "Черновик уже закрыт.")
             approved = payload.brief.model_dump()
             if approved["instrumental"]:
                 approved["lyrics"] = ""
             state.queue.enqueue(key, draft["request"], approved,
-                                selected_reference(payload.reference_id), usage=draft["usage"])
-            state.store.remove_draft(key)
+                                selected_reference(studio, payload.reference_id), usage=draft["usage"], owner=studio.owner)
+            studio.store.remove_draft(key)
             return {"ok": True, "id": key}
 
     @app.delete("/api/drafts/{key}")
-    async def discard(key: str):
-        state.store.remove_draft(key)
+    async def discard(studio: SignedInStudio, key: str):
+        studio.store.remove_draft(key)
         return {"ok": True}
 
     @app.delete("/api/queue/{key}")
-    async def withdraw(key: str):
-        state.queue.withdraw(key)
+    async def withdraw(studio: SignedInStudio, key: str):
+        state.queue.withdraw(key, studio.owner)
         return {"ok": True}
 
     @app.get("/api/history/{key}")
-    async def history_detail(key: str):
-        detail = await state.queue.history_detail(key)
+    async def history_detail(studio: SignedInStudio, key: str):
+        detail = await state.queue.history_detail(key, studio.owner)
         if detail is None:
             raise HTTPException(404, "Запись истории не найдена.")
         return detail
 
     @app.post("/api/history/{key}/variant", status_code=201)
-    def new_variant(key: str):
-        with state.queue.variant_source(key) as source:
+    def new_variant(studio: SignedInStudio, key: str):
+        with state.queue.variant_source(key, studio.owner) as source:
             if source is None:
                 raise HTTPException(404, "Запись истории не найдена.")
             request, brief, clip, missing_reference = source
             try:
-                reference_id = state.refs.copy_approved_clip(clip) if clip is not None else None
+                reference_id = studio.refs.copy_approved_clip(clip) if clip is not None else None
             except OSError as exc:
                 raise ValueError("Не удалось скопировать аудиореференс.") from exc
-        draft = state.store.create_draft(request, brief, usage=empty_usage(), reference_id=reference_id,
+        draft = studio.store.create_draft(request, brief, usage=empty_usage(), reference_id=reference_id,
                                          missing_reference=missing_reference)
         logger.info("Создан черновик варианта %s.", draft["id"])
         return draft
 
     @app.delete("/api/history/{key}")
-    async def delete_result(key: str):
-        state.queue.delete(key)
+    async def delete_result(studio: SignedInStudio, key: str):
+        state.queue.delete(key, studio.owner)
         return {"ok": True}
 
     @app.delete("/api/history")
-    async def clear_history():
-        state.queue.clear_history()
+    async def clear_history(studio: SignedInStudio):
+        state.queue.clear_history(studio.owner)
         return {"ok": True}
 
     @app.get("/api/audio/{key}")
-    async def audio(key: str, download: bool = False):
-        path = state.queue.media(key)
+    async def audio(studio: SignedInStudio, key: str, download: bool = False):
+        path = state.queue.media(key, studio.owner)
         if path is None:
             raise HTTPException(404, "Трек не найден.")
         return TrackResponse(path, media_type="audio/mpeg", filename=f"song-{key}.mp3" if download else None)
 
     @app.put("/api/settings")
-    async def save_settings(payload: PlaybackSettings):
-        state.store.save_settings(payload.autoplay, payload.sound)
+    async def save_settings(studio: SignedInStudio, payload: PlaybackSettings):
+        studio.store.save_settings(payload.autoplay, payload.sound)
         return {"ok": True}
 
     @app.post("/api/references", status_code=201)
-    async def save_reference(start: float = Form(...), end: float = Form(...), name: str | None = Form(None),
+    async def save_reference(studio: SignedInStudio, start: float = Form(...), end: float = Form(...), name: str | None = Form(None),
                              file: UploadFile | None = File(None), source_id: str | None = Form(None),
                              long_confirmed: bool = Form(False)):
-        return await state.refs.save(file, source_id, start, end, name, long_confirmed)
+        return await studio.refs.save(file, source_id, start, end, name, long_confirmed)
 
     @app.get("/api/references/{key}/audio")
-    async def preview_reference(key: str):
-        return FileResponse(selected_reference(key), media_type="audio/wav")
+    async def preview_reference(studio: SignedInStudio, key: str):
+        return FileResponse(selected_reference(studio, key), media_type="audio/wav")

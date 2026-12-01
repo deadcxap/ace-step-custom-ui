@@ -22,10 +22,23 @@ CLIP_ID = re.compile(r"[0-9a-f]{32}")
 class References:
     """An immutable WAV plus its optional preset name is published by one rename."""
 
-    def __init__(self, data_dir: Path):
+    def __init__(self, data_dir: Path, encoders: asyncio.Semaphore | None = None):
         self.directory = data_dir / "references"
         self.directory.mkdir(parents=True, exist_ok=True)
-        self.encoders = asyncio.Semaphore(2)
+        self.encoders = encoders if encoders is not None else asyncio.Semaphore(2)
+
+    def for_user(self, owner: str):
+        if owner == "admin":
+            return self
+        if not CLIP_ID.fullmatch(owner):
+            raise ValueError("Некорректный идентификатор студии.")
+        return References(self.directory.parent / "studios" / owner, self.encoders)
+
+    def prune_studios(self, keep_ids: set[str]) -> None:
+        self.prune(keep_ids)
+        for directory in (self.directory.parent / "studios").glob("*/references"):
+            if CLIP_ID.fullmatch(directory.parent.name) and directory.is_dir():
+                self.for_user(directory.parent.name).prune(keep_ids)
 
     def path(self, id: str) -> Path | None:
         if not CLIP_ID.fullmatch(id):

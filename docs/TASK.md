@@ -28,8 +28,10 @@ The [v1.5.0 plan](v1.5.0/PLAN.md) covers history, song variants, the draft edito
    and the current stage in Russian. When the file is ready, play the configured
    notification sound once. The streamer starts playback manually by default.
    If several songs finish while the panel is open, keep them in completion
-   order. Wait for Play between songs in manual mode. A new completion must
-   preserve the current track while it is playing, paused or waiting for Play.
+   order. Wait for Play between songs in manual mode and preserve a manually
+   paused track. With autoplay enabled, a new completion starts the first queued
+   song if the previous song is paused. A playing song finishes first. Show the
+   newly completed song's name in the queue even when the browser mutes audio.
    The sound and automatic playback can be changed in settings.
 7. Keep the audio and history across logins and container restarts until the
    streamer deletes an individual result or explicitly clears the entire history.
@@ -57,12 +59,15 @@ for separate confirmation when the selection exceeds 30 s. A selection can be sa
 as a named preset. Approval fixes the exact clip that the queue will submit.
 Test audio is in `.refs/audio/`.
 
-## Not in v1, but plan for it
-Twitch integration: a channel points reward creates a request, and the queue
-is visible to viewers. Keep "where a request comes from" and "the queue"
-as separate modules so a Twitch source can be added without rewrites. In v2 the
-settings page will also cover Twitch configuration and admin user management
-(create, delete, change password).
+## Administration and private studios
+The administrator manages service settings, appearance, the shared request examples
+and genre catalog, and panel accounts. Each setting can inherit its container or
+environment value or use a saved override. Each account owns its drafts, queue,
+history, audio references and playback settings. ACE-Step processes one approved
+job at a time across studios. Existing studio data belongs to the original admin.
+
+Twitch channel point requests are deferred. Keep the request source separate
+from scheduling. Queue and history are private to the signed-in studio.
 
 ## Requirements
 - UI language: Russian. Simple controls; it is used during a live
@@ -85,7 +90,7 @@ settings page will also cover Twitch configuration and admin user management
   of the host data directory. The public deployment guide is for Docker.
 - `ACE_API_KEY` and `OPENROUTER_API_KEY` stay on the backend. The browser
   never talks to ACE-Step or OpenRouter directly; audio is proxied.
-- The OpenRouter model is set by the `OPENROUTER_MODEL` environment variable.
+- The OpenRouter model inherits `OPENROUTER_MODEL` unless the admin saves an override.
 - ACE-Step handles one job at a time: the app owns the queue and submits
   the next job only when the previous one has finished or failed.
 - Handle LLM errors, rejected requests, an unreachable ACE-Step server, failed

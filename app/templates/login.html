@@ -1,12 +1,13 @@
 <!doctype html>
-<html lang="ru"><head>
+<html lang="ru" data-theme="{{ branding.theme }}"><head>
   <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="theme-color" content="#191c1b"><title>Вход · ACE-Step Studio</title>
-  <link rel="icon" type="image/svg+xml" href="/static/favicon.svg">
-  <link rel="stylesheet" href="/static/panel.css"><script defer src="/static/form-validation.js"></script>
+  <title>Вход · {{ branding.name }}</title>
+  <link rel="icon" href="{{ branding.logo or '/static/favicon.svg' }}">
+  <link rel="stylesheet" href="/static/panel.css">{% include '_theme.html' %}
+  <script defer src="/static/form-validation.js"></script>
 </head><body class="login-page">
   <main class="login-card">
-    <div class="brand"><span class="brand-mark" aria-hidden="true"><i></i><i></i><i></i><i></i></span>ACE-Step <b>Studio</b></div>
+    {% include '_brand.html' %}
     <h1>Вход в студию</h1>
     <form method="post" action="/login" class="stack" data-validation-message="login-error">
       <p id="login-error" class="notice error" role="alert"{% if not error %} hidden{% endif %}>{{ error or '' }}</p>

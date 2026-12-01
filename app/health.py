@@ -3,6 +3,8 @@
 import asyncio
 import logging
 import time
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass
 from email.utils import parsedate_to_datetime
 
@@ -43,6 +45,31 @@ class Health:
         self.monotonic = monotonic
         self.services = {"ace": Service(15), "openrouter": Service(60)}
         self.probes = {}
+        self.retired_probes = set()
+        self.drafting_service = ContextVar("drafting_service", default=None)
+
+    @contextmanager
+    def drafting(self):
+        # A draft can retry a malformed reply after an admin has switched accounts.
+        token = self.drafting_service.set(self.services["openrouter"])
+        try:
+            yield
+        finally:
+            self.drafting_service.reset(token)
+
+    def configure(self, name, probe, missing_detail):
+        previous = self.services[name]
+        if previous.probe:
+            self.retired_probes.add(previous.probe)
+            previous.probe.add_done_callback(self.retired_probes.discard)
+            previous.probe.cancel()
+        record = self.services[name] = Service(previous.interval)
+        if probe:
+            self.probes[name] = probe
+        else:
+            self.probes.pop(name, None)
+            record.detail = missing_detail
+            record.failures = UNAVAILABLE_AFTER
 
     def observe(self, service, error=None, *, http_status: int | None = None):
         record = self.services[service]
@@ -96,7 +123,7 @@ class Health:
         finally:
             record.probe = None
         # Prefer ordinary traffic that completed while the probe was in flight.
-        if revision == record.revision:
+        if self.services[service] is record and revision == record.revision:
             self.observe(service, error, http_status=http_status)
 
     def snapshot(self):
@@ -105,7 +132,7 @@ class Health:
         rows = {"app": {"status": "green", "failures": 0, "last_success": now,
                         "last_check": now, "detail": "Доступно"}}
         for name, record in self.services.items():
-            if not record.active and not record.probe and mono >= max(record.next_check, record.retry_after):
+            if name in self.probes and not record.active and not record.probe and mono >= max(record.next_check, record.retry_after):
                 record.probe = asyncio.create_task(self._check(name), name=f"health-{name}")
             status, detail = record.status(), record.detail
             if status == "green" and mono > record.next_check + record.interval:
@@ -117,7 +144,7 @@ class Health:
         return {"status": overall, "services": rows}
 
     async def close(self):
-        tasks = [row.probe for row in self.services.values() if row.probe]
+        tasks = self.retired_probes | {row.probe for row in self.services.values() if row.probe}
         for task in tasks:
             task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
@@ -133,7 +160,8 @@ class ServiceClient(httpx.AsyncClient):
     async def send(self, request, **kwargs):
         router = str(request.url).startswith(BASE_URL + "/")
         name = "openrouter" if router else "ace"
-        record = self.health.services[name]
+        record = self.health.drafting_service.get() if router else None
+        record = record or self.health.services[name]
         is_probe = request.extensions.get("health_probe")
         # The public model catalogue does not authenticate the configured key.
         observe = not is_probe and not (router and request.url.path.startswith("/api/v1/models/"))
@@ -141,11 +169,13 @@ class ServiceClient(httpx.AsyncClient):
         try:
             response = await super().send(request, **kwargs)
         except httpx.RequestError:
-            if observe:
+            if observe and self.health.services[name] is record:
                 self.health.observe(name, "Нет ответа сервиса")
             raise
         finally:
             record.active -= 1
+        if self.health.services[name] is not record:
+            return response
         if response.status_code in (429, 503) and (delay := response.headers.get("Retry-After")):
             self.health.defer(name, delay)
         if observe:

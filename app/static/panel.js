@@ -1,5 +1,16 @@
 "use strict";
 
+const studioId = document.documentElement.dataset.studio;
+function clearStudioCache() {
+  try {
+    for (const key of Object.keys(sessionStorage)) if (key.startsWith("studio.")) sessionStorage.removeItem(key);
+  } catch { /* The studio can run without browser storage. */ }
+}
+try {
+  const previous = sessionStorage.getItem("studio.identity") || "admin";
+  if (previous !== studioId) clearStudioCache();
+  sessionStorage.setItem("studio.identity", studioId);
+} catch { /* Browser storage is optional. */ }
 const el = (id) => document.getElementById(id);
 const dom = (tag, className, text) => {
   const node = document.createElement(tag);
@@ -16,17 +27,23 @@ function report(error, target = "error") {
   message(target, error instanceof Error ? error.message : "Не удалось выполнить действие.");
 }
 async function api(path, method = "GET", data) {
-  const options = {method, credentials: "same-origin", cache: "no-store"};
+  const options = {method, headers: {"X-Studio-Id": studioId}, credentials: "same-origin", cache: "no-store"};
   if (path === "/api/state") options.signal = AbortSignal.timeout(5000);
   if (data instanceof FormData) options.body = data;
   else if (data !== undefined) {
-    options.headers = {"Content-Type": "application/json"};
+    options.headers["Content-Type"] = "application/json";
     options.body = JSON.stringify(data);
   }
   let response;
   try { response = await fetch(path, options); }
   catch { throw new Error("Не удалось связаться с панелью. Проверьте соединение."); }
+  if (response.headers.get("X-Studio-Changed")) {
+    clearStudioCache();
+    window.location.reload();
+    throw new Error("Активная студия изменилась.");
+  }
   if (response.status === 401) {
+    clearStudioCache();
     window.location.replace("/login");
     throw new Error("Сеанс завершён. Войдите снова.");
   }
@@ -74,10 +91,15 @@ function action(text, className, fn, confirmation) {
   });
   return button;
 }
+function studioCacheKey(key) {
+  return studioId === "admin" ? key : key.replace(/^studio\./, "studio." + studioId + ".");
+}
 function readCache(key) {
+  key = studioCacheKey(key);
   try { return JSON.parse(sessionStorage.getItem(key)); } catch { return null; }
 }
 function cache(key, value) {
+  key = studioCacheKey(key);
   try {
     if (value === null) sessionStorage.removeItem(key);
     else sessionStorage.setItem(key, JSON.stringify(value));
@@ -96,7 +118,7 @@ let refreshing = 0;
 let stateVersion = 0;
 let knownReady = null;
 let playerId = null;
-let stagedTrack = null; // "ready" or "history" until the streamer starts playback.
+let stagedTrack = null; // "ready", "history" or "requested" until playback starts.
 let waitingTracks = [];
 let audioContext;
 const historyDetails = new Map();
@@ -520,17 +542,17 @@ el("clear-history").addEventListener("click", async () => {
 function audioEngine() {
   const AudioClass = window.AudioContext || window.webkitAudioContext;
   if (!AudioClass) throw new Error("Браузер не поддерживает обработку звука.");
-  if (!audioContext) audioContext = new AudioClass();
+  if (!audioContext || audioContext.state === "closed") audioContext = new AudioClass();
   return audioContext;
 }
 function unlockAudio() {
   try {
     const context = audioEngine();
-    if (context.state === "suspended") context.resume().catch(() => {});
+    if (context.state !== "running") context.resume().catch(() => {});
   } catch { /* Native audio playback remains available. */ }
 }
-document.addEventListener("pointerdown", unlockAudio, {once: true});
-document.addEventListener("keydown", unlockAudio, {once: true});
+document.addEventListener("click", unlockAudio, {capture: true});
+document.addEventListener("keydown", unlockAudio, {capture: true});
 async function playSignal(name) {
   if (name === "off") return;
   const ctx = audioEngine();
@@ -567,7 +589,7 @@ async function showPlayerLyrics(id) {
   }
 }
 
-function selectTrack(job, staged = null) {
+function selectTrack(job, staged) {
   playerId = job.id;
   stagedTrack = staged;
   el("player-title").textContent = job.request;
@@ -583,7 +605,7 @@ function selectTrack(job, staged = null) {
 }
 async function playJob(job) {
   waitingTracks = waitingTracks.filter(id => id !== job.id);
-  selectTrack(job);
+  selectTrack(job, "requested");
   startingPlayback = true;
   try { await el("player").play(); }
   catch (error) {
@@ -620,14 +642,23 @@ function handleReady() {
     el("player-lyrics-content").replaceChildren();
   }
   waitingTracks = waitingTracks.filter(id => ids.has(id));
+  const notice = el("ready-notice");
+  if (fresh.length) {
+    const latest = fresh.at(-1);
+    notice.dataset.id = latest.id;
+    message("ready-notice", `Готов трек «${latest.request}».`);
+  } else if (!notice.hidden && !ids.has(notice.dataset.id)) {
+    message("ready-notice");
+  }
   for (const job of fresh) {
     playSignal(state.settings.sound).catch(() => {});
     waitingTracks.push(job.id);
   }
   if (startingPlayback) return;
+  const replacePaused = state.settings.autoplay && fresh.length > 0 && player.paused && stagedTrack === null;
   if (state.settings.autoplay && stagedTrack === "ready") {
     playJob(ready.find(job => job.id === playerId));
-  } else if (waitingTracks.length && (!playerId || player.ended || stagedTrack === "history")) {
+  } else if (waitingTracks.length && (!playerId || player.ended || stagedTrack === "history" || replacePaused)) {
     nextSong();
   } else if (!playerId && !state.settings.autoplay && ready.length) {
     selectTrack(ready.at(-1), "history");
@@ -921,18 +952,25 @@ function drawWave() {
   const w = canvas.clientWidth, h = canvas.clientHeight;
   canvas.width = Math.max(1, Math.round(w * scale)); canvas.height = Math.max(1, Math.round(h * scale));
   const ctx = canvas.getContext("2d");
-  ctx.scale(scale, scale); ctx.fillStyle = "#191d1b"; ctx.fillRect(0, 0, w, h);
   if (!referenceBuffer) return;
+  ctx.scale(scale, scale);
+  const accent = getComputedStyle(canvas).color;
+  const neutral = getComputedStyle(canvas.parentElement).color;
   const from = startSeconds / referenceBuffer.duration * w;
   const to = endSeconds / referenceBuffer.duration * w;
-  ctx.fillStyle = "#453d2f"; ctx.fillRect(from, 0, to - from, h);
+  ctx.fillStyle = accent;
+  ctx.globalAlpha = 0.12;
+  ctx.fillRect(from, 0, to - from, h);
   for (let x = 0; x < w; x += 2) {
     const peak = waveformPeaks[Math.min(waveformPeaks.length - 1, Math.floor(x / w * waveformPeaks.length))] || 0;
     const length = Math.max(1, peak * (h - 12));
-    ctx.fillStyle = x >= from && x <= to ? "#ffbd68" : "#778176";
+    const selected = x >= from && x <= to;
+    ctx.globalAlpha = selected ? 1 : 0.55;
+    ctx.fillStyle = selected ? accent : neutral;
     ctx.fillRect(x, (h - length) / 2, 1.5, length);
   }
-  ctx.fillStyle = "#ffe0b2";
+  ctx.globalAlpha = 1;
+  ctx.fillStyle = accent;
   for (const x of [from, to]) {
     const bounded = Math.min(w - 2, Math.max(0, x - 1));
     ctx.fillRect(bounded, 0, 2, h); ctx.fillRect(Math.min(w - 6, Math.max(0, x - 3)), 0, 6, 10);
@@ -1151,6 +1189,7 @@ el("waveform").addEventListener("keydown", event => {
   }
 });
 window.addEventListener("resize", drawWave);
+window.matchMedia("(prefers-color-scheme: dark)").addEventListener("change", drawWave);
 el("preview-ref").addEventListener("click", () => {
   if (readBounds(true)) playFrom(startSeconds, wholePresetSelected() ? referenceBuffer.duration : endSeconds);
 });
@@ -1191,9 +1230,5 @@ el("reference-form").addEventListener("submit", async event => {
     el("ref-file").disabled = false; el("ref-presets").disabled = false;
   }
 });
-document.querySelector('form[action="/logout"]').addEventListener("submit", () => {
-  try {
-    for (const key of Object.keys(sessionStorage)) if (key.startsWith("studio.")) sessionStorage.removeItem(key);
-  } catch { /* The session can still be closed without browser storage. */ }
-});
+document.querySelector('form[action="/logout"]').addEventListener("submit", clearStudioCache);
 poll();

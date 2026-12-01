@@ -9,6 +9,7 @@ import re
 import shutil
 import sqlite3
 import time
+from collections.abc import Callable
 from contextlib import ExitStack, contextmanager
 from pathlib import Path
 
@@ -23,6 +24,7 @@ ACTIVE = "('running', 'timed_out', 'finishing')"
 TIMEOUT = "Генерация длится больше 3 минут. Проверьте ACE-Step. Следующая заявка ждёт."
 EXPIRED = "Генерация превысила лимит в 3 минуты."
 LOST = "Нет подтверждения отправки. Проверяем, свободен ли генератор."
+RESTORE_CONFIGURATION = "Восстановите прежние настройки ACE-Step для активной заявки."
 logger = logging.getLogger("uvicorn.error.panel.queue")
 
 
@@ -41,13 +43,15 @@ def _mp3_seconds(path: Path) -> float | None:
 
 
 class Queue:
-    def __init__(self, data_dir: Path, ace: AceStep, poll_interval: float = 2.5, deadline: float = 180):
+    def __init__(self, data_dir: Path, ace: AceStep | None, poll_interval: float = 2.5, deadline: float = 180,
+                 *, account_exists: Callable[[str], bool] | None = None):
         self.root = Path(data_dir)
         self.tracks = self.root / "tracks"
         self.clips = self.root / "queue-clips"
         self.tracks.mkdir(parents=True, exist_ok=True)
         self.clips.mkdir(exist_ok=True)
         self.ace = ace
+        self.account_exists = account_exists
         self.poll_interval = poll_interval
         self.deadline = deadline
         with self._db() as db:
@@ -64,6 +68,11 @@ class Queue:
                 )
             """)
             columns = {column["name"] for column in db.execute("PRAGMA table_info(jobs)")}
+            if "ace_config" not in columns:
+                db.execute("ALTER TABLE jobs ADD COLUMN ace_config TEXT")
+            if "owner" not in columns:
+                db.execute("ALTER TABLE jobs ADD COLUMN owner TEXT NOT NULL DEFAULT 'admin'")
+            db.execute("CREATE INDEX IF NOT EXISTS jobs_by_owner ON jobs(owner, seq)")
             if "status_since" not in columns:
                 db.execute("ALTER TABLE jobs ADD COLUMN status_since REAL")
                 db.execute(f"""UPDATE jobs SET status_since=COALESCE(last_update, submitted_at, created_at)
@@ -97,16 +106,16 @@ class Queue:
             db.close()
 
     def enqueue(self, draft_id: str, request: str, brief: dict, reference: Path | None = None,
-                *, usage: dict | None = None) -> str:
+                *, usage: dict | None = None, owner: str = "admin") -> str:
         with self._db() as db:
             db.execute("BEGIN IMMEDIATE")
-            if db.execute("SELECT 1 FROM jobs WHERE id=?", (draft_id,)).fetchone():
+            if db.execute("SELECT 1 FROM jobs WHERE id=? AND owner=?", (draft_id, owner)).fetchone():
                 return draft_id
             payload = generation_payload(brief)
             row = db.execute("""
-                INSERT INTO jobs(id, request, brief, payload, usage, created_at, instrumental, status, stage)
-                VALUES (?, ?, ?, ?, ?, ?, ?, 'queued', 'В очереди') RETURNING seq, id
-            """, (draft_id, request, json.dumps(brief, ensure_ascii=False),
+                INSERT INTO jobs(id, owner, request, brief, payload, usage, created_at, instrumental, status, stage)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'queued', 'В очереди') RETURNING seq, id
+            """, (draft_id, owner, request, json.dumps(brief, ensure_ascii=False),
                   json.dumps(payload, ensure_ascii=False), json.dumps(usage) if usage is not None else None,
                   time.time(), brief.get("instrumental", False))).fetchone()
             if reference is not None:
@@ -133,13 +142,17 @@ class Queue:
             "usage": json.loads(row["usage"]) if row["usage"] is not None else None,
         }
 
-    def state(self) -> list[dict]:
+    def consumed_ids(self) -> list[str]:
+        with self._db() as db:
+            return [row[0] for row in db.execute("SELECT id FROM jobs")]
+
+    def state(self, owner: str = "admin") -> list[dict]:
         with self._db() as db:
             rows = db.execute("""
                 SELECT id, request, status, stage, error, progress, created_at, ready_at,
                        last_update, status_since, submitted_at, duration_seconds, usage, instrumental
-                FROM jobs WHERE status != 'removed' ORDER BY seq
-            """).fetchall()
+                FROM jobs WHERE owner=? AND status != 'removed' ORDER BY seq
+            """, (owner,)).fetchall()
         jobs = []
         waiting = 0
         now = time.time()
@@ -151,10 +164,12 @@ class Queue:
             submitted = job.pop("submitted_at")
             if job["status"] in {"running", "timed_out"} and submitted is not None:
                 deadline = submitted + self.deadline
-                if now >= deadline:
+                if now >= deadline and row["error"] != RESTORE_CONFIGURATION:
                     # Keep the warning timely even during a pending network request.
                     job.update(status="timed_out", stage=TIMEOUT, error=TIMEOUT, progress=None)
                     since = deadline
+            if self.ace is None and job["status"] in {"running", "timed_out", "finishing"}:
+                job.update(stage=RESTORE_CONFIGURATION, error=RESTORE_CONFIGURATION, progress=None)
             job["last_response_seconds"] = None
             if job["status"] in {"running", "timed_out", "finishing"} and since is not None and now - since > 30:
                 if job["last_update"] is not None:
@@ -163,6 +178,8 @@ class Queue:
                 job["status"] = "running"
             job["position"] = None
             if job["status"] == "queued":
+                if self.ace is None:
+                    job["stage"] = "Ожидаем настройки ACE-Step"
                 waiting += 1
                 job["position"] = waiting
             job["deletable"] = job["status"] in {"ready", "failed"}
@@ -181,12 +198,12 @@ class Queue:
                 db.execute("UPDATE jobs SET duration_seconds=? WHERE seq=? AND status='ready' AND duration_seconds IS NULL",
                            (seconds, seq))
 
-    async def history_detail(self, job_id: str) -> dict | None:
+    async def history_detail(self, job_id: str, owner: str = "admin") -> dict | None:
         with self._db() as db:
             row = db.execute("""
                 SELECT seq, payload, clip, status, ready_at, status_since, submitted_at, duration_seconds, usage, instrumental
-                FROM jobs WHERE id=? AND status != 'removed'
-            """, (job_id,)).fetchone()
+                FROM jobs WHERE id=? AND owner=? AND status != 'removed'
+            """, (job_id, owner)).fetchone()
         if row is None:
             return None
         detail = self._metrics(row)
@@ -203,14 +220,14 @@ class Queue:
                 "instrumental": bool(row["instrumental"])}
 
     @contextmanager
-    def variant_source(self, job_id: str):
+    def variant_source(self, job_id: str, owner: str = "admin"):
         """Open the clip under the job lock, then let deletes and generation proceed."""
         with ExitStack() as files:
             clip = None
             with self._db() as db:
                 db.execute("BEGIN IMMEDIATE")
-                row = db.execute("SELECT request, brief, clip FROM jobs WHERE id=? AND status != 'removed'",
-                                 (job_id,)).fetchone()
+                row = db.execute("SELECT request, brief, clip FROM jobs WHERE id=? AND owner=? AND status != 'removed'",
+                                 (job_id, owner)).fetchone()
                 if row is not None and row["clip"]:
                     try:
                         clip = files.enter_context((self.clips / row["clip"]).open("rb"))
@@ -228,27 +245,27 @@ class Queue:
                 raise ValueError("Не удалось восстановить поля утверждённого черновика.") from None
             yield row["request"], brief, clip, bool(row["clip"] and clip is None)
 
-    def media(self, job_id: str) -> Path | None:
+    def media(self, job_id: str, owner: str = "admin") -> Path | None:
         with self._db() as db:
-            row = db.execute("SELECT seq FROM jobs WHERE id=? AND status='ready'", (job_id,)).fetchone()
+            row = db.execute("SELECT seq FROM jobs WHERE id=? AND owner=? AND status='ready'", (job_id, owner)).fetchone()
         if row:
             path = self.tracks / f"{row['seq']}.mp3"
             if path.is_file():
                 return path
         return None
 
-    def withdraw(self, job_id: str) -> None:
-        self._remove(("queued",), job_id)
+    def withdraw(self, job_id: str, owner: str = "admin") -> None:
+        self._remove(("queued",), job_id, owner)
 
-    def delete(self, job_id: str) -> None:
-        self._remove(("ready", "failed"), job_id)
+    def delete(self, job_id: str, owner: str = "admin") -> None:
+        self._remove(("ready", "failed"), job_id, owner)
 
-    def clear_history(self) -> None:
-        self._remove(("ready", "failed"), None)
+    def clear_history(self, owner: str = "admin") -> None:
+        self._remove(("ready", "failed"), None, owner)
 
-    def _remove(self, statuses: tuple[str, ...], job_id: str | None) -> None:
-        filters = "status IN (" + ", ".join("?" for _ in statuses) + ")"
-        params = list(statuses)
+    def _remove(self, statuses: tuple[str, ...], job_id: str | None, owner: str) -> None:
+        filters = "owner=? AND status IN (" + ", ".join("?" for _ in statuses) + ")"
+        params = [owner, *statuses]
         if job_id is not None:
             filters += " AND id=?"
             params.append(job_id)
@@ -292,18 +309,31 @@ class Queue:
             if directory.is_dir() and not directory.is_symlink():
                 shutil.rmtree(directory)
 
+    def active_configuration(self) -> sqlite3.Row | None:
+        with self._db() as db:
+            return db.execute(f"SELECT ace_config FROM jobs WHERE status IN {ACTIVE}").fetchone()
+
     def _next(self) -> tuple[sqlite3.Row | None, bool]:
+        configuration = getattr(self.ace, "configuration_id", None)
         with self._db() as db:
             db.execute("BEGIN IMMEDIATE")
             current = db.execute(f"SELECT * FROM jobs WHERE status IN {ACTIVE}").fetchone()
             if current:
+                if current["ace_config"] is None and configuration:
+                    db.execute("UPDATE jobs SET ace_config=? WHERE seq=?", (configuration, current["seq"]))
                 return current, False
             # Commit the submission intent before sending a non-idempotent POST.
             now = time.time()
             row = db.execute("""
-                UPDATE jobs SET status='running', stage='Отправляем в ACE-Step', submitted_at=?, status_since=?
+                UPDATE jobs SET status='running', stage='Отправляем в ACE-Step', submitted_at=?, status_since=?, ace_config=?
                 WHERE seq=(SELECT MIN(seq) FROM jobs WHERE status='queued') RETURNING *
-            """, (now, now)).fetchone()
+            """, (now, now, configuration)).fetchone()
+            if row and self.account_exists and not self.account_exists(row["owner"]):
+                # Deleting an account withdraws its waiting work even across a restart.
+                db.execute("""UPDATE jobs SET status='failed', stage='Ошибка', submitted_at=NULL,
+                              error='Учётная запись удалена до начала генерации.' WHERE seq=?""", (row["seq"],))
+                logger.info("job=%s Снята заявка удалённой студии", _job_id(row))
+                return None, False
             return row, row is not None
 
     def _update(self, row: sqlite3.Row, **values) -> None:
@@ -382,8 +412,14 @@ class Queue:
             self._update(row, progress=update.progress, stage=update.stage, error=None, last_update=now)
 
     async def _step(self) -> None:
+        if self.ace is None:
+            return
         row, fresh = self._next()
         if row is None:
+            return
+        if row["ace_config"] and row["ace_config"] != getattr(self.ace, "configuration_id", None):
+            if row["error"] != RESTORE_CONFIGURATION:
+                self._update(row, stage=RESTORE_CONFIGURATION, error=RESTORE_CONFIGURATION, progress=None)
             return
         if fresh:
             try:

@@ -21,7 +21,7 @@ async def studio(tmp_path, upstream):
     pw = pytest.importorskip("playwright.async_api", reason="Install the browser test extra to run Chromium tests")
     config = Settings(tmp_path, "http://ace.invalid", "fake", "fake", "demo/model", "demo", "demo")
     app = create_app(config, transport=upstream.transport(), poll_interval=0.05)
-    server = uvicorn.Server(uvicorn.Config(app, log_level="error"))
+    server = uvicorn.Server(uvicorn.Config(app, log_level="error", proxy_headers=False))
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
         url = f"http://127.0.0.1:{sock.getsockname()[1]}"

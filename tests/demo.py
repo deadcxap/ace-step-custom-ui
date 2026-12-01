@@ -14,7 +14,7 @@ def main():
     with TemporaryDirectory(prefix="ace-panel-demo-") as directory:
         config = Settings(Path(directory), "http://ace.invalid", "fake", "fake", "demo/model", "demo", "demo")
         app = create_app(config, transport=FakeServices().transport(), poll_interval=2.5)
-        uvicorn.run(app, host="127.0.0.1", port=8765)
+        uvicorn.run(app, host="127.0.0.1", port=8765, proxy_headers=False)
 
 
 if __name__ == "__main__":

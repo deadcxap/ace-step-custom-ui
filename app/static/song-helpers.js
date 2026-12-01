@@ -67,7 +67,8 @@
     if (!id) return;
     groups = instrumental ? catalog.styles.instrumental : catalog.styles.vocal;
     genre.replaceChildren(...groups.map(group => new Option(group.name)));
-    fillSubgenres();
+    document.getElementById("style-picker").hidden = !groups.length;
+    if (groups.length) fillSubgenres();
   }
 
   function changeStyle({prompt, bpm, time}) {
