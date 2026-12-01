@@ -91,8 +91,8 @@ from scheduling. Queue and history are private to the signed-in studio.
 - `ACE_API_KEY` and `OPENROUTER_API_KEY` stay on the backend. The browser
   never talks to ACE-Step or OpenRouter directly; audio is proxied.
 - Song briefs use `OPENROUTER_MODEL`. Lyric checks use `OPENROUTER_REVIEW_MODEL`
-  and `OPENROUTER_REVIEW_REASONING_EFFORT`, defaulting to `openai/gpt-6-luna`
-  and `low` on new and upgraded installations. The admin can override these
+  and `OPENROUTER_REVIEW_REASONING_EFFORT`, defaulting to `thinkingmachines/inkling-2-mini`
+  and `none` on new and upgraded installations. The admin can override these
   settings independently. Both tasks use the same OpenRouter API key.
 - ACE-Step handles one job at a time: the app owns the queue and submits
   the next job only when the previous one has finished or failed.
