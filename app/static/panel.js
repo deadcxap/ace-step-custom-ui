@@ -125,6 +125,7 @@ const historyDetails = new Map();
 
 const encoded = (id) => encodeURIComponent(id);
 const draftPath = (id) => "/api/drafts/" + encoded(id);
+const lyricReview = createLyricReview((id, lyrics, revision) => api(draftPath(id) + "/review", "POST", {lyrics, revision}));
 const historyPath = (id) => "/api/history/" + encoded(id);
 const audioPath = (id) => "/api/audio/" + encoded(id);
 const refPath = (id) => "/api/references/" + encoded(id) + "/audio";
@@ -144,6 +145,7 @@ function renderDraftList() {
   }
   el("draft-picker-label").hidden = drafts.length < 2;
   fillSelect(el("draft-picker"), drafts.map(draft => [draft.id, draft.request]), selectedDraft);
+  lyricReview.observe(drafts.find(item => item.id === selectedDraft));
   renderRefLabel();
 }
 function renderRefLabel() {
@@ -172,6 +174,7 @@ function displayDraft(draft) {
   el("draft-panel").hidden = !draft;
   el("save-status").textContent = "";
   if (!draft) {
+    lyricReview.open(null);
     window.songStyles?.setDraft(null, false);
     return;
   }
@@ -180,6 +183,7 @@ function displayDraft(draft) {
   for (const key of briefFields) el("brief-" + key).value = values[key] ?? (key === "language" ? "ru" : "");
   el("brief-instrumental").checked = Boolean(values.instrumental);
   showDraftMode();
+  lyricReview.open(draft);
   languageChosen = !!readCache("studio.language." + draft.id) || values.language !== lyricsLanguage(values.lyrics);
   referenceId = local ? local.reference_id : draft.reference_id;
   el("draft-request").textContent = draft.request;
@@ -224,11 +228,12 @@ function persistDraft(nextReferenceId) {
       // Keep unfinished fields in this tab while persisting a reference change.
       payload.brief = saved.brief;
     }
-    await api(draftPath(id), "PUT", payload);
+    const savedDraft = await api(draftPath(id), "PUT", payload);
     stateVersion++;
+    lyricReview.saved(savedDraft);
     const original = state.drafts.find(item => item.id === id);
     if (original) {
-      Object.assign(original, payload);
+      Object.assign(original, savedDraft);
       if (payload.reference_id) original.missing_reference = false;
     }
     const latest = readCache("studio.edit." + id);
@@ -246,7 +251,10 @@ function lyricsLanguage(lyrics) {
   return (sung.match(/[а-яё]/gi) || []).length > (sung.match(/[a-z]/gi) || []).length ? "ru" : "en";
 }
 el("brief-fields").addEventListener("input", event => {
-  if (event.target.id === "brief-instrumental") showDraftMode();
+  if (event.target.id === "brief-instrumental") {
+    showDraftMode();
+    lyricReview.open(state.drafts.find(item => item.id === selectedDraft));
+  }
   if (event.target.id === "brief-language") {
     languageChosen = true;
     cache("studio.language." + selectedDraft, true);
@@ -320,6 +328,7 @@ async function createVariant(id) {
 }
 async function changeDraft(operation) {
   if (!selectedDraft || draftBusy) return;
+  if (operation === "approve" && el("approve-draft").disabled) return;
   const id = selectedDraft;
   if (operation === "regenerate" && !await confirmAction("Пересоздать черновик?", "Текст песни и музыкальные параметры будут заменены новым вариантом.", "Пересоздать")) return;
   if (operation === "discard" && !await confirmAction("Отбросить черновик?", state.drafts.find(draft => draft.id === id)?.request || "Черновик будет удалён.", "Отбросить")) return;
@@ -829,6 +838,7 @@ async function refresh() {
   } catch {
     if (sequence !== refreshing) return;
     panelFailures++;
+    lyricReview.disconnected();
     renderConnection();
     return;
   }
