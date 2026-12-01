@@ -10,8 +10,7 @@ from app.main import create_app
 from tests.test_studios import make_draft
 
 
-FINDING = {"line": 2, "quote": "Кот проспал", "occurrence": 1,
-           "reason": "Реплика обращена к персонажу песни.", "basis": "streamer"}
+FINDING = {"quote": "Кот проспал", "reason": "Реплика обращена к персонажу песни.", "basis": "streamer"}
 
 
 @asynccontextmanager
@@ -38,7 +37,7 @@ async def wait_review(client, key, status):
 
 
 async def test_vocal_review_regeneration_variant_and_usage_survive_restart(tmp_path, upstream):
-    upstream.review_findings = [FINDING]
+    upstream.review_findings = [{**FINDING, "source": "", "before": "", "after": "", "scope": "all"}]
     upstream.held_tasks.add(1)
     async with signed_in(tmp_path, upstream) as (_, client):
         draft = await make_draft(client, "Песня про кота")
@@ -47,7 +46,7 @@ async def test_vocal_review_regeneration_variant_and_usage_survive_restart(tmp_p
         path = "/api/drafts/" + key
         assert draft["review"]["status"] == "pending"
         checked = await wait_review(client, key, "flagged")
-        assert checked["review"]["findings"] == [FINDING]
+        assert checked["review"]["findings"] == [{**FINDING, "line": line, "occurrence": 1} for line in (2, 10)]
         assert checked["usage"] == {"total_tokens": 230, "cost_usd": "0.0013"}
         assert upstream.reviews == [lyrics] and not upstream.submissions
 
@@ -147,7 +146,7 @@ async def test_review_is_private_and_error_can_be_retried_or_approved(tmp_path, 
 
 
 async def test_late_review_cannot_restore_findings_after_edit(tmp_path, upstream, monkeypatch):
-    upstream.review_findings = [FINDING]
+    upstream.review_findings = [{**FINDING, "source": "", "before": "", "after": "", "scope": "all"}]
     async with signed_in(tmp_path, upstream) as (app, client):
         started, release, finished = asyncio.Event(), asyncio.Event(), asyncio.Event()
         review = app.state.runtime.review_client.review_lyrics

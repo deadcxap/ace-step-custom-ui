@@ -45,8 +45,8 @@ class FakeServices:
         if path == "/api/v1/chat/completions":
             body = json.loads(request.content)
             if body["response_format"]["json_schema"]["name"] == "lyric_review":
-                numbered_lines = json.loads(body["messages"][-1]["content"])
-                self.reviews.append("\n".join(text for _, text in numbered_lines))
+                passages = json.loads(body["messages"][-1]["content"])
+                self.reviews.append("\n".join(text for _, text in passages))
                 if self.review_status != 200:
                     return httpx.Response(self.review_status, json={"error": "Review unavailable"})
                 return httpx.Response(200, json={

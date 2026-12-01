@@ -36,7 +36,7 @@ def test_startup_identifies_published_build(monkeypatch, caplog):
 
 
 async def test_failed_lyric_review_logs_its_reason_without_private_content(tmp_path, upstream, monkeypatch, caplog):
-    upstream.review_findings = [{"line": 1, "quote": "private provider quote", "occurrence": 1,
+    upstream.review_findings = [{"quote": "private provider quote", "source": "", "before": "", "after": "", "scope": "one",
                                  "reason": "private provider explanation", "basis": "twitch"}]
     logger = logging.getLogger("uvicorn.error.panel.reviews")
     monkeypatch.setattr(logger, "handlers", [caplog.handler])

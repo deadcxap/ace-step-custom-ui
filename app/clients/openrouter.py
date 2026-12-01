@@ -8,7 +8,7 @@ import httpx
 from pydantic import BaseModel
 
 from app.briefs import MAX_DURATION, MIN_DURATION, Brief, ModelReply, normalize_newlines
-from app.lyric_review import LyricReviewReply
+from app.lyric_review import LyricReviewReply, label_lines
 from app.usage import Usage, completion_usage
 
 
@@ -141,10 +141,10 @@ class OpenRouter:
         raise OpenRouterError("Модель дважды вернула некорректный черновик. Попробуйте ещё раз.")
 
     async def review_lyrics(self, lyrics: str, *, on_usage: Callable[[Usage], None] | None = None) -> list[dict]:
-        lines = normalize_newlines(lyrics).split("\n")
-        numbered_lines = list(enumerate(lines, start=1))
+        lyrics = normalize_newlines(lyrics)
+        lines = label_lines(lyrics)
         messages = [{"role": "system", "content": self.review_prompt},
-                    {"role": "user", "content": json.dumps(numbered_lines, ensure_ascii=False, separators=(",", ":"))}]
+                    {"role": "user", "content": json.dumps(lines, ensure_ascii=False, separators=(",", ":"))}]
         reply = await self._completion(messages, "lyric_review", LyricReviewReply, on_usage)
         try:
             if reply.get("error"):
@@ -172,6 +172,6 @@ class OpenRouter:
         except ValueError:
             raise OpenRouterError("Модель вернула замечания в неверном формате.") from None
         try:
-            return review.verified_findings(lines)
+            return review.verified_findings(lyrics, lines)
         except ValueError:
             raise OpenRouterError("Не удалось сопоставить замечания модели с фрагментами текста песни.") from None

@@ -22,8 +22,8 @@ async def test_review_marks_exact_occurrence_and_keeps_generation_manual(studio,
 
     line = "Снова строка 🎷 и снова строка"
     song = "\n".join(["[Verse]", line, *["Тихий припев повторяется и снова звучит. " * 3] * 8, "[Chorus]", line])
-    finding = {"line": 12, "quote": "строка", "occurrence": 2, "basis": "streamer",
-               "reason": "В этой строке указано имя зрителя."}
+    finding = {"quote": "строка", "source": "L", "before": " 🎷 и снова ", "after": "",
+               "scope": "one", "basis": "streamer", "reason": "В этой строке указано имя зрителя."}
     upstream.review_findings = [finding]
     await words.fill("Промежуточный текст")
     await words.fill("Ещё одна правка")
@@ -79,7 +79,7 @@ async def test_review_marks_exact_occurrence_and_keeps_generation_manual(studio,
 async def test_reopened_flagged_draft_is_reviewed_once_while_a_previous_edit_is_saving(studio, upstream):
     words = studio.locator("#brief-lyrics")
     field = studio.locator("#lyrics-field")
-    upstream.review_findings = [{"line": 2, "quote": "Кот", "occurrence": 1,
+    upstream.review_findings = [{"quote": "Кот", "source": "", "before": "", "after": " проспал", "scope": "all",
                                  "basis": "streamer", "reason": "Проверьте контекст строки."}]
     await studio.locator("#request").fill("Песня с замечанием")
     await studio.locator("#create-draft").click()
@@ -180,7 +180,7 @@ async def test_switching_drafts_only_restores_a_review_of_the_saved_words(studio
         await pw.expect(field).to_have_attribute("data-review", "clean")
 
     lyrics = "Стример изменил слова перед переключением"
-    upstream.review_findings = [{"line": 1, "quote": "слова", "occurrence": 1,
+    upstream.review_findings = [{"quote": "слова", "source": "", "before": "", "after": "", "scope": "one",
                                  "basis": "twitch", "reason": "Проверьте контекст строки."}]
     await words.fill(lyrics)
     await picker.select_option(label="Первая песня")
