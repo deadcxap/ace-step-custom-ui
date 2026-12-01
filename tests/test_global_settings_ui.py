@@ -67,6 +67,43 @@ async def test_admin_edits_branding_catalog_and_external_override(studio):
     await pw.expect(page.locator("#brief-time")).to_have_value("3")
 
 
+async def test_custom_accents_follow_the_system_theme_across_pages(studio):
+    await studio.goto("/admin")
+    await studio.get_by_label("Цветовая тема").select_option("system")
+    await studio.locator("[data-setting=ACCENT_COLOR_DARK] button[data-color='#b3a5ff']").click()
+    assert (await studio.locator("#ACCENT_COLOR_DARK").input_value()).lower() == "#b3a5ff"
+    await studio.locator("#ACCENT_COLOR_LIGHT").fill("#ffffff")
+    await studio.locator("#ACCENT_COLOR_DARK").fill("#112233")
+    await studio.get_by_role("button", name="Сохранить настройки").click()
+    await pw.expect(studio.locator("#save-status")).to_have_text("Настройки сохранены")
+    await studio.mouse.move(0, 0)
+
+    async def check_button(button):
+        for scheme, background, foreground in [
+            ("light", "rgb(255, 255, 255)", "rgb(0, 0, 0)"),
+            ("dark", "rgb(17, 34, 51)", "rgb(255, 255, 255)"),
+        ]:
+            await studio.emulate_media(color_scheme=scheme)
+            await pw.expect(button).to_have_css("background-color", background)
+            await pw.expect(button).to_have_css("color", foreground)
+
+    await check_button(studio.get_by_role("button", name="Сохранить настройки"))
+    await studio.get_by_role("link", name="Вернуться в пульт").click()
+    create = studio.get_by_role("button", name="Создать черновик")
+    await check_button(create)
+    await studio.locator("#request").focus()
+    await pw.expect(studio.locator("#request")).to_have_css("outline-style", "solid")
+    for scheme in ("light", "dark"):
+        await studio.emulate_media(color_scheme=scheme)
+        fill, edge = await create.evaluate(
+            "b => [getComputedStyle(b).backgroundColor, getComputedStyle(b).borderTopColor]")
+        assert edge != fill
+        await pw.expect(studio.locator("#request")).to_have_css("outline-color", edge)
+        await pw.expect(studio.locator("#player-lyrics summary")).to_have_css("color", edge)
+    await studio.get_by_role("button", name="Выйти").click()
+    await check_button(studio.get_by_role("button", name="Войти"))
+
+
 async def test_admin_manages_user_in_dialogs(studio):
     page = studio
     await page.goto("/admin#users")

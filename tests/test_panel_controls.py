@@ -64,9 +64,7 @@ async def test_status_popover_and_click_outside_dirty_settings(studio):
     await pw.expect(page.locator("#setting-autoplay")).not_to_be_checked()
 
 
-@pytest.fixture
-async def editor_with_file(studio):
-    page = studio
+async def open_editor_with_file(page):
     await page.locator("#request").fill("Песня про кота")
     await page.locator("#create-draft").click()
     await page.locator("#open-reference").click()
@@ -81,6 +79,30 @@ async def editor_with_file(studio):
         title.dispatchEvent(new DragEvent("drop", {bubbles: true, cancelable: true, dataTransfer: transfer}));
     }""", list(audio.getvalue()))
     return page
+
+
+@pytest.fixture
+async def editor_with_file(studio):
+    return await open_editor_with_file(studio)
+
+
+async def test_waveform_redraws_accent_when_system_palette_changes(studio):
+    response = await studio.request.patch("/api/admin/settings", data={"changes": {
+        "THEME": "system", "ACCENT_COLOR_DARK": "#aaccee", "ACCENT_COLOR_LIGHT": "#114466",
+    }})
+    assert response.ok
+    await studio.emulate_media(color_scheme="dark")
+    await studio.reload()
+    await open_editor_with_file(studio)
+    # Read a selection handle from the actual bitmap, which CSS alone cannot recolor.
+    handle_matches = """rgb => {
+        const ctx = document.querySelector('#waveform').getContext('2d');
+        const pixel = ctx.getImageData(1, 1, 1, 1).data;
+        return rgb.every((value, i) => pixel[i] === value) && pixel[3] === 255;
+    }"""
+    await studio.wait_for_function(handle_matches, arg=[170, 204, 238])
+    await studio.emulate_media(color_scheme="light")
+    await studio.wait_for_function(handle_matches, arg=[17, 68, 102])
 
 
 async def test_reference_drop_on_heading_and_return_to_unsaved_selection(editor_with_file):

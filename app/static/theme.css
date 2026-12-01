@@ -15,7 +15,7 @@
   --bg: light-dark(#f4f4ef,#171a19); --panel: light-dark(#fffefa,#232725);
   --field: light-dark(#fff,#191d1b); --line: light-dark(#c2c8bc,#3b423e);
   --text: light-dark(#20281f,#f3f0e8); --muted: light-dark(#505d51,#b8bdb6);
-  --accent: light-dark(#945000,#ffbd68); --danger: light-dark(#9b3328,#ffa79a);
+  --danger: light-dark(#9b3328,#ffa79a);
   --green: light-dark(#a6d9ae,#9edbaa);
 }
 body { background: radial-gradient(ellipse at 85% 14%,light-dark(#eef1e6,#23282070),transparent 48rem),var(--bg); }
@@ -27,17 +27,17 @@ button:not(.primary,.text-btn,.nav-btn,.health-button,.close-btn,.reset-field,[r
 button:not(.primary,.text-btn,.nav-btn,.health-button,.close-btn,.reset-field,[role=tab]):hover,.button-link:not(.nav-btn):hover,.nav-btn:hover,.text-btn:hover {
   background: light-dark(#dce2d7,#414840);
 }
-button.primary { color: light-dark(#fff,#38240c); }
-button.primary:hover { background: light-dark(#784000,#ffcc88); }
 a.nav-btn { background: transparent; border-color: transparent; color: var(--muted); }
-.compose-panel { background: linear-gradient(115deg,light-dark(#faf2e2,#2c2d26),var(--panel) 68%); }
+.compose-panel { background: linear-gradient(115deg,color-mix(in srgb,var(--accent) 7%,var(--panel)),var(--panel) 68%); }
 .player-panel { background: light-dark(#f4f8ef,#202620); }
 input:not([type=checkbox]),select,textarea,.style-choice > span { border-color: light-dark(#a5afa1,#475047); }
 input::placeholder,textarea::placeholder { color: light-dark(#63705d,#929991); }
 input[type=file]::file-selector-button { background: light-dark(#e8ebe4,#495046); }
 .notice,#confirm-accept { color: light-dark(#8a3026,#ffd3c7); background: light-dark(#fff0ea,#382824); }
-#reference-dialog.drag-over,.ref-consent { background: light-dark(#fff2d6,#353128); }
+#reference-dialog.drag-over,.ref-consent { background: color-mix(in srgb,var(--accent) 9%,var(--panel)); }
 #ref-time { color: light-dark(#165d46,#a0f6dc); }
 [data-health="green"] { --signal: light-dark(#257537,#8fdfa4); }
 [data-health="yellow"] { --signal: light-dark(#936100,#f3c96b); }
 [data-health="red"] { --signal: light-dark(#ac352b,#ff9184); }
+
+#waveform { color: var(--accent-detail); }

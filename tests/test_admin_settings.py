@@ -37,6 +37,30 @@ def test_external_brand_and_catalog_can_be_edited_and_restored(tmp_path, upstrea
         assert restored == initial
 
 
+def test_accent_overrides_persist_and_reset_independently(tmp_path, upstream, monkeypatch):
+    light, dark = "ACCENT_COLOR_LIGHT", "ACCENT_COLOR_DARK"
+    monkeypatch.setenv(light, "#016c42")
+    monkeypatch.delenv(dark, raising=False)
+    with panel(tmp_path, upstream) as client:
+        login(client)
+        fields = client.get(SETTINGS).json()["fields"]
+        assert fields[light] == {"source": "external", "value": None}
+        assert fields[dark]["source"] == "default"
+        assert fields[dark]["value"].lower() == "#ffbd68"
+        saved = client.patch(SETTINGS, json={"changes": {light: "#8356A5", dark: "#89caff"}})
+        assert saved.is_success
+    with panel(tmp_path, upstream) as client:
+        login(client)
+        fields = client.get(SETTINGS).json()["fields"]
+        assert fields[light]["source"] == fields[dark]["source"] == "override"
+        assert fields[light]["value"].lower() == "#8356a5"
+        assert fields[dark]["value"].lower() == "#89caff"
+        reset = client.patch(SETTINGS, json={"changes": {light: None}}).json()["fields"]
+        assert reset[light] == {"source": "external", "value": None}
+        assert reset[dark] == fields[dark]
+        assert "#016c42" in client.get("/").text.lower()
+
+
 def test_global_form_is_atomic_and_secrets_are_write_only(tmp_path, upstream):
     with panel(tmp_path, upstream) as client:
         login(client)
@@ -59,6 +83,9 @@ def test_global_form_is_atomic_and_secrets_are_write_only(tmp_path, upstream):
 
 @pytest.mark.parametrize("changes", [
     {"THEME": "invalid"}, {"PROJECT_NAME": "  "}, {"REQUEST_EXAMPLES": [""]},
+    {"ACCENT_COLOR_LIGHT": "ffffff"}, {"ACCENT_COLOR_DARK": "#abc"},
+    {"ACCENT_COLOR_LIGHT": "#12345678"}, {"ACCENT_COLOR_DARK": "blue"},
+    {"ACCENT_COLOR_LIGHT": "#00gg11"}, {"ACCENT_COLOR_DARK": 123456},
     {"STYLE_CATALOG": {"vocal": [{"name": "Жанр", "presets": []}], "instrumental": []}},
     {"PROJECT_LOGO": "data:image/svg+xml;base64,PHN2Zy8+"}, {"PROJECT_LOGO": "data:image/png;base64,invalid"},
 ])

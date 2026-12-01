@@ -3,7 +3,8 @@
   <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Вход · {{ branding.name }}</title>
   <link rel="icon" href="{{ branding.logo or '/static/favicon.svg' }}">
-  <link rel="stylesheet" href="/static/panel.css"><link rel="stylesheet" href="/static/theme.css"><script defer src="/static/form-validation.js"></script>
+  <link rel="stylesheet" href="/static/panel.css">{% include '_theme.html' %}
+  <script defer src="/static/form-validation.js"></script>
 </head><body class="login-page">
   <main class="login-card">
     {% include '_brand.html' %}

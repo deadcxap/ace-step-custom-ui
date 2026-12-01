@@ -952,18 +952,25 @@ function drawWave() {
   const w = canvas.clientWidth, h = canvas.clientHeight;
   canvas.width = Math.max(1, Math.round(w * scale)); canvas.height = Math.max(1, Math.round(h * scale));
   const ctx = canvas.getContext("2d");
-  ctx.scale(scale, scale); ctx.fillStyle = "#191d1b"; ctx.fillRect(0, 0, w, h);
   if (!referenceBuffer) return;
+  ctx.scale(scale, scale);
+  const accent = getComputedStyle(canvas).color;
+  const neutral = getComputedStyle(canvas.parentElement).color;
   const from = startSeconds / referenceBuffer.duration * w;
   const to = endSeconds / referenceBuffer.duration * w;
-  ctx.fillStyle = "#453d2f"; ctx.fillRect(from, 0, to - from, h);
+  ctx.fillStyle = accent;
+  ctx.globalAlpha = 0.12;
+  ctx.fillRect(from, 0, to - from, h);
   for (let x = 0; x < w; x += 2) {
     const peak = waveformPeaks[Math.min(waveformPeaks.length - 1, Math.floor(x / w * waveformPeaks.length))] || 0;
     const length = Math.max(1, peak * (h - 12));
-    ctx.fillStyle = x >= from && x <= to ? "#ffbd68" : "#778176";
+    const selected = x >= from && x <= to;
+    ctx.globalAlpha = selected ? 1 : 0.55;
+    ctx.fillStyle = selected ? accent : neutral;
     ctx.fillRect(x, (h - length) / 2, 1.5, length);
   }
-  ctx.fillStyle = "#ffe0b2";
+  ctx.globalAlpha = 1;
+  ctx.fillStyle = accent;
   for (const x of [from, to]) {
     const bounded = Math.min(w - 2, Math.max(0, x - 1));
     ctx.fillRect(bounded, 0, 2, h); ctx.fillRect(Math.min(w - 6, Math.max(0, x - 3)), 0, 6, 10);
@@ -1182,6 +1189,7 @@ el("waveform").addEventListener("keydown", event => {
   }
 });
 window.addEventListener("resize", drawWave);
+window.matchMedia("(prefers-color-scheme: dark)").addEventListener("change", drawWave);
 el("preview-ref").addEventListener("click", () => {
   if (readBounds(true)) playFrom(startSeconds, wholePresetSelected() ? referenceBuffer.duration : endSeconds);
 });

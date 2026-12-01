@@ -18,6 +18,7 @@ from app.song_catalog import song_catalog
 Name = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=100)]
 Example = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=1000)]
 Prompt = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=4000)]
+HexColor = Annotated[str, StringConstraints(pattern=r"^#[0-9A-Fa-f]{6}$", to_lower=True)]
 
 
 class Preset(BaseModel):
@@ -44,6 +45,8 @@ SCHEMAS = {
     "PROJECT_NAME": TypeAdapter(Name),
     "PROJECT_CAPTION": TypeAdapter(Annotated[str, StringConstraints(strip_whitespace=True, max_length=240)]),
     "THEME": TypeAdapter(Literal["light", "dark", "system"]),
+    "ACCENT_COLOR_LIGHT": TypeAdapter(HexColor),
+    "ACCENT_COLOR_DARK": TypeAdapter(HexColor),
     "REQUEST_EXAMPLES": TypeAdapter(Annotated[list[Example], Field(max_length=256)]),
     "STYLE_CATALOG": TypeAdapter(Styles),
 }
@@ -83,11 +86,33 @@ def validate_field(key, value):
         raise ValueError(f"Проверьте значение настройки {key}.") from None
 
 
+def luminance(rgb):
+    channels = [channel / 255 for channel in rgb]
+    r, g, b = [v / 12.92 if v <= 0.04045 else ((v + 0.055) / 1.055) ** 2.4 for v in channels]
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b
+
+
+def accent_palette(color, *, dark):
+    rgb = bytes.fromhex(color[1:])
+    lightness = luminance(rgb)
+    ink = "#000000" if (lightness + 0.05) / 0.05 >= 1.05 / (lightness + 0.05) else "#ffffff"
+    # Keep the chosen fill. Small text and focus rings also need contrast against the studio surface.
+    surface = luminance((48, 54, 50) if dark else (244, 244, 239))
+    pole = 255 if dark else 0
+    for step in range(11):
+        shade = bytes(round(c + (pole - c) * step / 10) for c in rgb)
+        low, high = sorted((luminance(shade), surface))
+        if (high + 0.05) / (low + 0.05) >= 4.5:
+            break
+    return {"color": color, "ink": ink, "detail": "#" + shade.hex()}
+
+
 class Presentation:
     def __init__(self, store):
         self.store = store
         catalog = song_catalog()
-        self.defaults = {"THEME": "dark", "PROJECT_NAME": "ACE-Step Studio", "PROJECT_CAPTION": "",
+        self.defaults = {"THEME": "dark", "ACCENT_COLOR_LIGHT": "#945000", "ACCENT_COLOR_DARK": "#ffbd68",
+                         "PROJECT_NAME": "ACE-Step Studio", "PROJECT_CAPTION": "",
                          "PROJECT_LOGO": None, "REQUEST_EXAMPLES": catalog["examples"], "STYLE_CATALOG": catalog["styles"]}
         self.external = {}
         for key in PRESENTATION_KEYS:
@@ -117,8 +142,11 @@ class Presentation:
         return fields, values
 
     def branding(self):
-        _, values = self.read(("THEME", "PROJECT_NAME", "PROJECT_CAPTION", "PROJECT_LOGO"))
+        _, values = self.read(("THEME", "PROJECT_NAME", "PROJECT_CAPTION", "PROJECT_LOGO",
+                               "ACCENT_COLOR_LIGHT", "ACCENT_COLOR_DARK"))
         return {"theme": values["THEME"], "name": values["PROJECT_NAME"], "caption": values["PROJECT_CAPTION"],
+                "accent_light": accent_palette(values["ACCENT_COLOR_LIGHT"], dark=False),
+                "accent_dark": accent_palette(values["ACCENT_COLOR_DARK"], dark=True),
                 "logo": values["PROJECT_LOGO"]}
 
     def catalog(self):

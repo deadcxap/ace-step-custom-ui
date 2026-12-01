@@ -123,9 +123,32 @@
     if (input.type === "password" || field.source === "external") return "";
     return field.value ?? "";
   }
+  const colorInputs = [...document.querySelectorAll(".accent-input input")];
+  const hexColor = /^#[0-9a-f]{6}$/i;
+  function showAccent(input) {
+    const setting = input.closest("[data-setting]");
+    const preview = setting.querySelector(".accent-preview");
+    const color = changes.has(input.id) ? input.value : input.value || preview.dataset.savedColor;
+    preview.style.backgroundColor = hexColor.test(color) ? color : "transparent";
+    for (const button of setting.querySelectorAll("[data-color]")) {
+      button.setAttribute("aria-pressed", String(button.dataset.color === color.toLowerCase()));
+    }
+    input.setAttribute("aria-invalid", String(changes.get(input.id) != null && !hexColor.test(color)));
+  }
+  for (const button of document.querySelectorAll("[data-color]")) {
+    button.addEventListener("click", () => {
+      const input = el(button.closest("[data-setting]").dataset.setting);
+      input.value = button.dataset.color;
+      input.dispatchEvent(new Event("input", {bubbles: true}));
+    });
+  }
   for (const input of scalarInputs) {
     input.addEventListener("input", () => {
-      setChange(input.id, input.value, input.value === originalInput(input));
+      const isColor = colorInputs.includes(input);
+      const value = isColor ? input.value.toLowerCase() : input.value;
+      const original = originalInput(input);
+      setChange(input.id, value, value === (isColor ? original.toLowerCase() : original));
+      if (isColor) showAccent(input);
       if (input.id === "PROJECT_CAPTION") el("hide-caption").checked = false;
     });
   }
@@ -141,7 +164,7 @@
       input.focus();
     }
   });
-  const appearance = new Set(["THEME", "PROJECT_NAME", "PROJECT_CAPTION", "PROJECT_LOGO"]);
+  const appearance = new Set(["THEME", "PROJECT_NAME", "PROJECT_CAPTION", "PROJECT_LOGO", ...colorInputs.map(input => input.id)]);
 
   async function readLogo(file) {
     if (!["image/png", "image/jpeg", "image/webp"].includes(file.type)) throw new Error("Выберите логотип PNG, JPEG или WebP.");
@@ -288,6 +311,7 @@
       if (input.tagName === "SELECT") input.options[0].text = placeholder;
       else input.placeholder = placeholder;
       input.value = reset ? "" : originalInput(input);
+      if (colorInputs.includes(input)) showAccent(input);
       if (key === "PROJECT_CAPTION") el("hide-caption").checked = !reset && field.source === "override" && field.value === "";
     }
     fieldStatus(key);
@@ -331,6 +355,12 @@
     event.preventDefault();
     if (saving || loadingLogo || !changes.size) return;
     try {
+      const invalid = colorInputs.find(input => changes.get(input.id) != null && !hexColor.test(input.value));
+      if (invalid) {
+        selectTab(el("tab-appearance"));
+        invalid.focus();
+        throw new Error("Введите цвет в формате #RRGGBB, например #6C48B5.");
+      }
       if (changes.get("STYLE_CATALOG")) validateStyles();
       saving = true;
       el("global-fields").disabled = true;

@@ -17,12 +17,29 @@
     <button type="button" class="reset-field" data-reset="{{ key }}" hidden>Сбросить</button>
   </div>
 {% endmacro %}
+{% macro accent_setting(key, theme, color, palette) %}
+  <div class="setting" data-setting="{{ key }}">
+    <label for="{{ key }}">Акцент {{ theme }} темы</label>
+    <div class="accent-input">
+      <span class="accent-preview" aria-hidden="true" data-color-preview="{{ key }}" data-saved-color="{{ color }}"></span>
+      <input id="{{ key }}" data-input="{{ key }}" type="text" autocomplete="off" spellcheck="false"
+             aria-describedby="source-{{ key }}" pattern="#[a-fA-F0-9]{6}" title="Цвет в формате #RRGGBB">
+    </div>
+    <div class="accent-palette" role="group" aria-label="Палитра {{ theme }} темы">
+      {% for name, hex in palette %}
+        <button type="button" data-color="{{ hex }}" aria-pressed="false" aria-label="{{ name }}" title="{{ name }}"
+                style="--swatch: {{ hex }}"></button>
+      {% endfor %}
+    </div>
+    {{ field_actions(key) }}
+  </div>
+{% endmacro %}
 <!doctype html>
 <html lang="ru" data-theme="{{ branding.theme }}"><head>
   <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Глобальные настройки · {{ branding.name }}</title>
   <link rel="icon" href="{{ branding.logo or '/static/favicon.svg' }}">
-  <link rel="stylesheet" href="/static/panel.css"><link rel="stylesheet" href="/static/theme.css">
+  <link rel="stylesheet" href="/static/panel.css">{% include '_theme.html' %}
   <link rel="stylesheet" href="/static/admin.css"><script defer src="/static/admin.js"></script>
 </head><body>
   <header class="masthead"><div class="shell mast-inner">
@@ -48,6 +65,12 @@
               <div class="settings-grid">
                 {{ setting('PROJECT_NAME', 'Название проекта') }}
                 {{ setting('THEME', 'Цветовая тема', choices=[('dark','Тёмная'),('light','Светлая'),('system','Как в системе')]) }}
+                {{ accent_setting('ACCENT_COLOR_LIGHT', 'светлой', branding.accent_light.color, [
+                  ('Янтарный','#945000'), ('Коралловый','#ac4538'), ('Фиолетовый','#6c48b5'),
+                  ('Синий','#245da6'), ('Бирюзовый','#007577'), ('Зелёный','#397332')]) }}
+                {{ accent_setting('ACCENT_COLOR_DARK', 'тёмной', branding.accent_dark.color, [
+                  ('Янтарный','#ffbd68'), ('Коралловый','#ff9e90'), ('Фиолетовый','#b3a5ff'),
+                  ('Синий','#8fbfff'), ('Бирюзовый','#78d8ce'), ('Зелёный','#a8d88b')]) }}
               </div>
               {{ setting('PROJECT_CAPTION', 'Подпись проекта') }}
               <label class="check-label"><input type="checkbox" id="hide-caption">Скрыть подпись</label>
