@@ -261,14 +261,20 @@ el("draft-picker").addEventListener("change", async () => {
   try { await persistDraft(); displayDraft(state.drafts.find(item => item.id === id)); }
   catch (error) { report(error); el("draft-picker").value = selectedDraft; }
 });
+function updateCreateButtons() {
+  const disabled = draftBusy || creating;
+  el("create-draft").disabled = disabled;
+  el("use-example").disabled = disabled;
+}
 function setDraftBusy(busy) {
   draftBusy = busy;
   el("brief-fields").disabled = busy;
   el("draft-picker").disabled = busy;
   el("regen-draft").disabled = busy;
-  el("create-draft").disabled = busy || creating;
+  updateCreateButtons();
 }
 el("request").value = readCache("studio.request") || "";
+if (el("request").value) el("request").dispatchEvent(new Event("input"));
 el("request").addEventListener("input", () => cache("studio.request", el("request").value));
 function selectNewDraft(draft) {
   stateVersion++;
@@ -281,7 +287,7 @@ el("request-form").addEventListener("submit", async event => {
   const request = el("request").value.trim();
   if (!request || creating || draftBusy) return;
   creating = true;
-  el("create-draft").disabled = true;
+  updateCreateButtons();
   el("request-status").textContent = "Готовим черновик…";
   message("error");
   try {
@@ -296,7 +302,7 @@ el("request-form").addEventListener("submit", async event => {
     el("brief-style").focus();
     await refresh();
   } catch (error) { report(error); }
-  finally { creating = false; el("create-draft").disabled = draftBusy; el("request-status").textContent = ""; }
+  finally { creating = false; updateCreateButtons(); el("request-status").textContent = ""; }
 });
 async function createVariant(id) {
   if (draftBusy || creating) return;
@@ -833,7 +839,7 @@ async function refresh() {
   state = latest;
   renderConnection();
   message("model-error", state.model_error || "");
-  el("create-draft").disabled = creating || draftBusy;
+  updateCreateButtons();
   el("regen-draft").disabled = draftBusy;
   renderDraftList(); renderJobs(); handleReady();
 }

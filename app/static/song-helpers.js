@@ -3,6 +3,7 @@
 (() => {
   const catalog = JSON.parse(document.getElementById("song-catalog").textContent);
   const request = document.getElementById("request");
+  const useExample = document.getElementById("use-example");
   let remaining = [];
   let example = "";
   let typed = 0;
@@ -28,16 +29,24 @@
     clearTimeout(timer);
     if (document.activeElement === request || request.value) {
       request.placeholder = "";
+      useExample.hidden = true;
       return;
     }
     if (typed === example.length) nextExample();
     typed++;
     request.placeholder = example.slice(0, typed);
+    useExample.hidden = false;
     timer = setTimeout(typeExample, typed === example.length ? 15000 : 45);
   }
 
   if (catalog.examples.length) {
     for (const event of ["focus", "blur", "input"]) request.addEventListener(event, typeExample);
+    useExample.addEventListener("click", () => {
+      if (useExample.hidden || useExample.disabled || request.value) return;
+      request.value = example;
+      request.dispatchEvent(new Event("input", {bubbles: true}));
+      request.form.requestSubmit();
+    });
     typeExample();
   }
 
