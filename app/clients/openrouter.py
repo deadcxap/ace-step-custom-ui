@@ -1,16 +1,20 @@
+import json
 from collections.abc import Callable
 from decimal import Decimal
 from pathlib import Path
 from urllib.parse import quote
 
 import httpx
+from pydantic import BaseModel
 
-from app.briefs import MAX_DURATION, MIN_DURATION, Brief, ModelReply
+from app.briefs import MAX_DURATION, MIN_DURATION, Brief, ModelReply, normalize_newlines
+from app.lyric_review import LyricReviewReply
 from app.usage import Usage, completion_usage
 
 
 BASE_URL = "https://openrouter.ai/api/v1"
 PROMPT = Path(__file__).resolve().parents[2] / "docs" / "song_brief_prompt.md"
+REVIEW_PROMPT = PROMPT.with_name("lyric_review_prompt.md")
 
 
 class OpenRouterError(ValueError):
@@ -47,6 +51,7 @@ class OpenRouter:
         self.headers = {"Authorization": f"Bearer {api_key}"}
         self.effort = effort
         self.prompt = PROMPT.read_text(encoding="utf-8")
+        self.review_prompt = REVIEW_PROMPT.read_text(encoding="utf-8")
 
     async def check_model(self) -> None:
         author, _, slug = self.model.partition("/")
@@ -68,6 +73,39 @@ class OpenRouter:
         if not supported:
             raise OpenRouterError("У модели OpenRouter нет провайдера с поддержкой структурированных ответов.")
 
+    async def _completion(self, messages: list[dict], name: str, model: type[BaseModel],
+                          on_usage: Callable[[Usage], None] | None):
+        body = {
+            "model": self.model,
+            "messages": messages,
+            "provider": {"require_parameters": True},
+            "reasoning": {"effort": self.effort},
+            "response_format": {
+                "type": "json_schema",
+                "json_schema": {"name": name, "strict": True, "schema": model.model_json_schema()},
+            },
+        }
+        try:
+            response = await self.http.post(
+                f"{BASE_URL}/chat/completions", headers=self.headers, json=body, timeout=45
+            )
+        except httpx.RequestError as exc:
+            # After dispatch the provider may bill a completion whose reply was lost.
+            if on_usage is not None and not isinstance(exc, (httpx.PoolTimeout, httpx.ConnectTimeout, httpx.ConnectError)):
+                on_usage(completion_usage(None))
+            raise OpenRouterError("Не удалось получить ответ OpenRouter. Проверьте подключение и попробуйте ещё раз.") from None
+        try:
+            reply = response.json(parse_float=Decimal)
+        except ValueError:
+            reply = None
+        reported_usage = isinstance(reply, dict) and isinstance(reply.get("usage"), dict)
+        if on_usage is not None and (response.is_success or reported_usage or response.is_server_error
+                                     or response.status_code == 408):
+            on_usage(completion_usage(reply))
+        if not response.is_success:
+            raise OpenRouterError(f"Ошибка OpenRouter (HTTP {response.status_code}). Проверьте ключ, модель и баланс.")
+        return reply
+
     async def generate(self, request: str, *, on_usage: Callable[[Usage], None] | None = None,
                        instrumental: bool | None = None) -> Brief:
         prompt = self.prompt
@@ -76,36 +114,8 @@ class OpenRouter:
             prompt += (f"\nFor this regeneration the streamer selected instrumental={mode}. "
                        "Use that mode for an accepted brief, even if the original request suggests another.")
         messages = [{"role": "system", "content": prompt}, {"role": "user", "content": request}]
-        body = {
-            "model": self.model,
-            "messages": messages,
-            "provider": {"require_parameters": True},
-            "reasoning": {"effort": self.effort},
-            "response_format": {
-                "type": "json_schema",
-                "json_schema": {"name": "song_brief", "strict": True, "schema": ModelReply.model_json_schema()},
-            },
-        }
         for _ in range(2):
-            try:
-                response = await self.http.post(
-                    f"{BASE_URL}/chat/completions", headers=self.headers, json=body, timeout=45
-                )
-            except httpx.RequestError as exc:
-                # After dispatch the provider may bill a completion whose reply was lost.
-                if on_usage is not None and not isinstance(exc, (httpx.PoolTimeout, httpx.ConnectTimeout, httpx.ConnectError)):
-                    on_usage(completion_usage(None))
-                raise OpenRouterError("Не удалось получить ответ OpenRouter. Проверьте подключение и попробуйте ещё раз.") from None
-            try:
-                reply = response.json(parse_float=Decimal)
-            except ValueError:
-                reply = None
-            reported_usage = isinstance(reply, dict) and isinstance(reply.get("usage"), dict)
-            if on_usage is not None and (response.is_success or reported_usage or response.is_server_error
-                                         or response.status_code == 408):
-                on_usage(completion_usage(reply))
-            if not response.is_success:
-                raise OpenRouterError(f"Ошибка OpenRouter (HTTP {response.status_code}). Проверьте ключ, модель и баланс.")
+            reply = await self._completion(messages, "song_brief", ModelReply, on_usage)
             try:
                 brief = _parse_reply(reply, instrumental)
             except RequestedDurationError:
@@ -120,3 +130,19 @@ class OpenRouter:
                 raise OpenRouterError("Запрос отклонён. Попробуйте другую тему для песни.")
             return brief
         raise OpenRouterError("Модель дважды вернула некорректный черновик. Попробуйте ещё раз.")
+
+    async def review_lyrics(self, lyrics: str, *, on_usage: Callable[[Usage], None] | None = None) -> list[dict]:
+        lines = normalize_newlines(lyrics).split("\n")
+        messages = [{"role": "system", "content": self.review_prompt},
+                    {"role": "user", "content": json.dumps(lines, ensure_ascii=False)}]
+        reply = await self._completion(messages, "lyric_review", LyricReviewReply, on_usage)
+        try:
+            choice = reply["choices"][0]
+            message = choice["message"]
+            if (choice.get("finish_reason") != "stop" or message.get("refusal")
+                    or reply.get("error") or choice.get("error")):
+                raise ValueError("Incomplete review")
+            review = LyricReviewReply.model_validate_json(message["content"])
+            return review.verified_findings(lines)
+        except (ValueError, TypeError, KeyError, IndexError, AttributeError):
+            raise OpenRouterError("Проверка текста не завершилась. Попробуйте проверить ещё раз.") from None
