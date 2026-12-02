@@ -150,6 +150,41 @@ async def test_reference_drop_on_heading_and_return_to_unsaved_selection(editor_
     await pw.expect(page.locator("#open-reference")).to_have_attribute("data-selected", "false")
 
 
+async def test_yue_hides_reference_controls_and_preserves_ace_selection(editor_with_file):
+    page = editor_with_file
+    opener = page.locator("#open-reference")
+    apply = page.locator("#apply-reference")
+    await page.locator("#preset-name").fill("Вальс")
+
+    async def switch(engine):
+        response = await page.request.patch("/api/admin/settings", data={"changes": {"MUSIC_ENGINE": engine}})
+        assert response.ok, await response.text()
+        await pw.expect(page.locator("#active-engine")).to_contain_text("YuE2" if engine == "yue2" else "ACE-Step")
+
+    # A switch in another tab cannot discard a pending selection or attach it to YuE2.
+    await switch("yue2")
+    await pw.expect(opener).to_be_hidden()
+    await pw.expect(page.locator("#reference-row")).to_be_hidden()
+    await pw.expect(page.locator("#ref-engine-hint")).to_be_visible()
+    await pw.expect(apply).to_be_hidden()
+    await switch("ace_step")
+    await pw.expect(page.locator("#preset-name")).to_have_value("Вальс")
+    await apply.click()
+    await pw.expect(page.locator("#reference-dialog")).to_be_hidden()
+    await switch("yue2")
+    await pw.expect(opener).to_be_hidden()
+    await pw.expect(page.locator("#ref-label")).to_have_text("Аудиореференс ACE-Step «Вальс»")
+    await switch("ace_step")
+    await pw.expect(opener).to_be_visible()
+    await pw.expect(opener).to_have_attribute("data-selected", "true")
+    await switch("yue2")
+    await page.get_by_role("button", name="Убрать аудиореференс").click()
+    await pw.expect(page.locator("#reference-row")).to_be_hidden()
+    await pw.expect(page.locator("#save-status")).to_have_text("Сохранено")
+    state = await (await page.request.get("/api/state")).json()
+    assert state["drafts"][0]["reference_id"] is None
+
+
 async def test_retry_attaching_a_preset_after_draft_save_fails(editor_with_file):
     page = editor_with_file
     await page.locator("#preset-name").fill("Пример")

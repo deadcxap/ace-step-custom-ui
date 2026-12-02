@@ -74,7 +74,7 @@
               </div>
               <div id="lyric-comment" popover="auto" role="region" aria-label="Причина замечания" tabindex="-1"></div>
             </div>
-            <div class="reference-row"><button type="button" id="open-reference" aria-haspopup="dialog" aria-controls="reference-dialog">Аудиореференс</button><span class="hint" id="ref-label" hidden></span><button type="button" id="remove-reference" class="text-btn" hidden>Убрать</button></div>
+            <div class="reference-row" id="reference-row"><button type="button" id="open-reference" aria-haspopup="dialog" aria-controls="reference-dialog">Аудиореференс</button><span class="hint" id="ref-label" hidden></span><button type="button" id="remove-reference" class="text-btn" aria-label="Убрать аудиореференс" hidden>Убрать</button></div>
             <p id="missing-reference" class="hint" hidden>Исходный фрагмент недоступен. Прикрепите аудиореференс заново или продолжите без него.</p>
             <div id="yue-score" class="score-editor stack" hidden>
               <label>Способ генерации YuE2<select id="yue-mode">
@@ -163,6 +163,7 @@
         <button type="submit" class="primary" id="apply-reference">Применить фрагмент</button>
       </fieldset>
       <p id="ref-error" class="notice error" role="alert" hidden></p>
+      <p id="ref-engine-hint" class="hint" role="status" hidden>Сейчас выбран YuE2. Применить фрагмент можно при выборе ACE-Step.</p>
     </form>
   </div></dialog>
 </body></html>

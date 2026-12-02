@@ -158,14 +158,19 @@ function renderDraftList() {
   renderEngineControls();
 }
 function renderRefLabel() {
+  const yue = state.engine === "yue2";
   const preset = state.presets.find(item => item.id === referenceId);
+  el("reference-row").hidden = yue && !referenceId;
+  el("open-reference").hidden = yue;
   el("open-reference").dataset.selected = String(Boolean(referenceId));
   el("open-reference").setAttribute("aria-label", referenceId ? "Аудиореференс выбран. Изменить" : "Аудиореференс");
-  el("ref-label").textContent = preset?.name || "";
-  el("ref-label").hidden = !preset?.name;
+  const label = yue && referenceId ? "Аудиореференс ACE-Step" + (preset ? " «" + preset.name + "»" : "") : preset?.name;
+  message("ref-label", label);
   el("remove-reference").hidden = !referenceId;
   const draft = state.drafts.find(item => item.id === selectedDraft);
-  el("missing-reference").hidden = state.engine === "yue2" || !draft?.missing_reference || Boolean(referenceId);
+  el("missing-reference").hidden = yue || !draft?.missing_reference || Boolean(referenceId);
+  el("apply-reference").hidden = yue;
+  el("ref-engine-hint").hidden = !yue;
 }
 const briefFields = ["style", "bpm", "time", "duration", "lyrics", "language"];
 function renderEngineControls() {
@@ -180,7 +185,6 @@ function renderEngineControls() {
   el("brief-language").disabled = brief.instrumental || yue;
   el("yue-hint").hidden = !yue;
   el("brief-instrumental").disabled = yue && !brief.instrumental;
-  el("open-reference").disabled = yue;
   const health = state.health?.services?.ace;
   let issue = "";
   if (health?.status === "red") issue = engineName(state.engine) + " недоступен. Черновик можно редактировать.";
@@ -1405,7 +1409,7 @@ async function prepareSelectedReference() {
 }
 el("reference-form").addEventListener("submit", async event => {
   event.preventDefault();
-  if (savingReference || !readBounds() || !referenceSource || el("apply-reference").disabled) return;
+  if (state.engine === "yue2" || savingReference || !readBounds() || !referenceSource || el("apply-reference").disabled) return;
   savingReference = true;
   const id = selectedDraft;
   const close = document.querySelector('[data-close="reference-dialog"]');

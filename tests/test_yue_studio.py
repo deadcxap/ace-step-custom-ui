@@ -116,7 +116,7 @@ async def test_score_preview_edits_private_draft_and_publishes_playable_track(st
     await page.locator("#request").fill("Кошачий вальс")
     await page.locator("#create-draft").click()
     await pw.expect(page.locator("#yue-mode")).to_have_value("direct")
-    await pw.expect(page.locator("#open-reference")).to_be_disabled()
+    await pw.expect(page.locator("#open-reference")).to_be_hidden()
     await page.locator("#yue-mode").select_option("score")
     await pw.expect(page.locator("#approve-draft")).to_be_disabled()
     await page.locator("#prepare-score").click()
