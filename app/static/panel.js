@@ -598,8 +598,62 @@ const parameterLabels = {
   num_inference_steps: "Шаги",
 };
 
+function historySection(className, title) {
+  const section = dom("section", className);
+  section.append(dom("h3", "", title));
+  return section;
+}
+
+function historyParameters(rows) {
+  const list = dom("dl", "ace-params");
+  for (const [label, value] of rows) {
+    if (value != null) list.append(dom("dt", "", label), dom("dd", "", value));
+  }
+  return list;
+}
+
+function historyBrief(data, yue) {
+  const brief = data.brief;
+  const section = historySection("history-brief", "Утверждённый черновик");
+  const rows = [["Стиль и звучание", brief?.style], ["Режим", data.instrumental ? "Инструментал" : "Вокал"]];
+  if (yue && data.payload) {
+    rows.push(["Способ генерации", data.payload.request?.options?.abc ? "По подготовленной партитуре" : "Прямая генерация"]);
+  }
+  if (brief?.bpm != null) rows.push(["Темп черновика", brief.bpm + " BPM"]);
+  if (!yue) {
+    if (brief) {
+      rows.push(["Размер", brief.time], ["Длительность", brief.duration == null ? "Авто" : brief.duration + " с"]);
+      if (!data.instrumental) {
+        rows.push(["Язык вокала", {ru: "Русский", en: "Английский"}[brief.language] ?? brief.language]);
+      }
+    }
+    rows.push(["Аудиореференс", data.reference_name || (data.has_reference ? "Приложен" : "Нет")]);
+  }
+  section.append(historyParameters(rows));
+  return section;
+}
+
+function historyScoreParameters(score, planned) {
+  const section = historySection("history-score-params", planned ? "Утверждённая партитура" : "Партитура готового трека");
+  const rows = [
+    ["Темп партитуры", score.tempo + " BPM"], ["Размер партитуры", score.meter],
+    ["Тактов в треке", score.bars], ["Расчётная длительность", songTime(score.duration_seconds)],
+    ["Тактов вступления", score.intro_bars],
+  ];
+  if (planned) rows.push(["Убрано тактов вступления", score.trimmed_bars ?? "Нет данных"],
+                         ["Убрано блоков вступления", score.trim_intro_blocks ?? "Нет данных"]);
+  section.append(historyParameters(rows));
+  return section;
+}
+
+function historyDisclosure(className, label, text) {
+  const details = dom("details", className);
+  details.append(dom("summary", "", label), dom("pre", "", text));
+  return details;
+}
+
 async function showHistoryDetail(job, content) {
-  content.textContent = "Загрузка…";
+  if (!content.firstElementChild) content.textContent = "Загрузка…";
   const request = getHistoryDetail(job.id);
   try {
     const data = await request;
@@ -607,31 +661,46 @@ async function showHistoryDetail(job, content) {
     const fields = data.payload;
     const engine = data.engine || job.engine || "ace_step";
     const name = engineName(engine);
-    if (!fields) { content.textContent = "Параметры " + name + " для этой записи недоступны."; return; }
     const yue = engine === "yue2";
-    const options = yue ? (fields.request?.options || {}) : fields;
-    const paramsSent = yue ? {model: fields.model, seed: fields.request?.seed, ...options} : fields;
-    const params = dom("dl", "ace-params");
-    if (data.instrumental) params.append(dom("dt", "", "Режим"), dom("dd", "", "Инструментал"));
-    for (const [key, value] of Object.entries(paramsSent)) {
-      if (["style", "prompt", "lyrics", "abc"].includes(key) || value == null) continue;
-      params.append(dom("dt", "", parameterLabels[key] ? parameterLabels[key] + " (" + key + ")" : key),
-                    dom("dd", "", JSON.stringify(value)));
+    const options = fields?.request?.options;
+    const body = document.createDocumentFragment();
+    if (data.brief || fields) body.append(historyBrief(data, yue));
+    if (data.score_parameters) body.append(historyScoreParameters(data.score_parameters, Boolean(options?.abc)));
+    if (fields) {
+      const settings = historySection("history-engine-params", "Параметры запроса к " + name);
+      const paramsSent = yue ? {model: fields.model, seed: fields.request?.seed, ...options} : fields;
+      const rows = [];
+      const style = yue ? options?.style : fields.prompt;
+      if (style && style !== data.brief?.style) rows.push(["Стиль и звучание", style]);
+      for (const [key, value] of Object.entries(paramsSent)) {
+        if (["style", "prompt", "lyrics", "abc"].includes(key)) continue;
+        const label = parameterLabels[key] ? parameterLabels[key] + " (" + key + ")" : key;
+        rows.push([label, typeof value === "string" ? value : JSON.stringify(value)]);
+      }
+      settings.append(historyParameters(rows));
+      body.append(settings);
+    } else {
+      body.append(dom("p", "meta", "Параметры " + name + " для этой записи недоступны."));
     }
-    if (!yue) params.append(dom("dt", "", "Аудиореференс"), dom("dd", "", data.has_reference ? "Приложен" : "Нет"));
-    content.replaceChildren(dom("h3", "", "Стиль и звучание"), dom("p", "song-text", yue ? options.style : fields.prompt), params,
-                            dom("h3", "", "Текст для " + name), dom("div", "song-text", data.lyrics ?? fields.lyrics));
-    if (options.abc) {
-      const submitted = dom("details", "submitted-score");
-      submitted.append(dom("summary", "", "Отправленная партитура ABC"), dom("pre", "song-text", options.abc));
-      content.append(submitted);
+    if (data.lyrics != null || data.brief?.lyrics) {
+      const words = historySection("history-lyrics", data.lyrics != null ? "Текст для " + name : "Текст черновика");
+      words.append(dom("div", "song-text", data.lyrics ?? data.brief.lyrics));
+      body.append(words);
     }
+    if (options?.abc) body.append(historyDisclosure("submitted-score", "Отправленная партитура ABC", options.abc));
+    if (fields) body.append(historyDisclosure("generation-payload", "Полный запрос к " + name, JSON.stringify(fields, null, 2)));
     if (data.has_score) {
-      const link = dom("a", "button-link", "Скачать партитуру ABC");
+      const link = dom("a", "button-link history-score-download", "Скачать партитуру ABC");
       link.href = historyPath(job.id) + "/score";
       link.download = "song-" + job.id + ".abc";
-      content.append(link);
+      body.append(link);
     }
+    // Keep an open request readable when a finished job gains its score and download link.
+    for (const previous of content.querySelectorAll("details[open]")) {
+      const current = body.querySelector("details." + previous.className);
+      if (current) current.open = true;
+    }
+    content.replaceChildren(body);
     if (data.duration_seconds != null) {
       const current = state.jobs.find(item => item.id === job.id);
       if (current) content.closest(".history-row").querySelector(".history-metrics").textContent =

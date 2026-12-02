@@ -133,7 +133,7 @@ class StudioStorage:
         if row and row["yue_score"] and self.score_inputs(json.loads(row["brief"])) == self.score_inputs(brief):
             score = json.loads(row["yue_score"])
             if score["info"]["id"] == score_id:
-                return score["abc"]
+                return score
         return None
 
     def add_usage(self, key: str, sample: Usage):

@@ -47,6 +47,27 @@ def yue_queue(tmp_path, generator):
     return queue
 
 
+async def test_history_reads_legacy_submitted_score_even_before_audio_exists(tmp_path):
+    queue = yue_queue(tmp_path, YueGenerator())
+    score = ("M:6/8\nQ:1/4=100\n% intro\n[V:Vocal] Z2|\n[V:Ins] Z2|\n"
+             "% verse\n[V:Vocal] A2|\n[V:Ins] D2|\n")
+    queue.enqueue("edited", "Песня", BRIEF, abc=score)
+    queue.enqueue("unusual", "Старая партитура", BRIEF, abc="X:1\nK:C\nC|")
+    queue.enqueue("direct", "Без партитуры", BRIEF)
+    with queue._db() as db:
+        db.execute("ALTER TABLE jobs DROP COLUMN selection")
+
+    restarted = Queue(tmp_path, Generator())  # History must use the job's original engine.
+    edited = await restarted.history_detail("edited")
+    assert not edited["has_score"] and edited["brief"] == BRIEF
+    assert edited["score_parameters"] == {"meter": "6/8", "tempo": 100, "bars": 3, "intro_bars": 2,
+                                         "duration_seconds": 5.4, "trim_intro_blocks": None, "trimmed_bars": None}
+    unusual = await restarted.history_detail("unusual")
+    assert unusual["score_parameters"] is None and unusual["brief"] == BRIEF
+    assert unusual["payload"]["request"]["options"]["abc"] == "X:1\nK:C\nC|"
+    assert (await restarted.history_detail("direct"))["score_parameters"] is None
+
+
 async def test_yue_synchronous_request_time_and_durable_local_finishing(tmp_path, monkeypatch):
     yue = YueGenerator()
     yue.gate = asyncio.Event()

@@ -387,6 +387,7 @@ def attach_routes(app: FastAPI):
                 if latest["revision"] != draft["revision"]:
                     raise HTTPException(409, "Черновик изменился. Проверьте его и подтвердите ещё раз.")
                 abc = None
+                selection = {}
                 if state.queue.engine_name == "yue2":
                     check_yue_fields(payload)
                 if payload.score:
@@ -395,10 +396,16 @@ def attach_routes(app: FastAPI):
                     original = studio.store.score_for_render(key, payload.score.id, approved)
                     if original is None:
                         raise HTTPException(409, "Партитура устарела. Подготовьте её для текущего черновика.")
-                    abc = edit_score(original, bpm=payload.score.tempo, meter=payload.score.meter,
-                                     trim_intro_blocks=payload.score.trim_intro_blocks)
-                state.queue.enqueue(key, draft["request"], approved, selected_reference(studio, payload.reference_id),
-                                    usage=latest["usage"], owner=studio.owner, abc=abc)
+                    trim = payload.score.trim_intro_blocks
+                    abc = edit_score(original["abc"], bpm=payload.score.tempo, meter=payload.score.meter,
+                                     trim_intro_blocks=trim)
+                    selection = {"trim_intro_blocks": trim,
+                                 "trimmed_bars": sum(original["info"]["bars_per_intro_block"][:trim])}
+                reference = selected_reference(studio, payload.reference_id)
+                if reference is not None and (name := studio.refs.preset_name(payload.reference_id)):
+                    selection["reference_name"] = name
+                state.queue.enqueue(key, draft["request"], approved, reference, usage=latest["usage"],
+                                    owner=studio.owner, abc=abc, selection=selection)
                 studio.store.remove_draft(key)
             return {"ok": True, "id": key}
 

@@ -19,8 +19,9 @@ from mutagen.mp3 import MPEGInfo
 
 from app.briefs import EditableBrief
 from app.clients.ace_step import AceStep, generation_payload
-from app.clients.yue2 import YueUncertain
+from app.clients.yue2 import MAX_METADATA, YueUncertain
 from app.queue_engines import AceGeneration, YueGeneration, RESTORE_CONFIGURATION, TIMEOUT, YUE_UNCERTAIN, _job_id
+from app.yue_score import score_info
 
 
 ACTIVE = "('running', 'timed_out', 'finishing', 'uncertain')"
@@ -35,6 +36,35 @@ def _mp3_seconds(path: Path) -> float | None:
     except (OSError, MutagenError, ValueError):
         return None
     return duration if math.isfinite(duration) and duration > 0 else None
+
+
+def _saved_object(raw):
+    if not raw:
+        return None
+    try:
+        value = json.loads(raw)
+    except (ValueError, TypeError, RecursionError):
+        return None
+    return value if isinstance(value, dict) else None
+
+
+def _history_score(abc, path, selection):
+    try:
+        if abc is None:
+            with path.open("rb") as source:
+                data = source.read(MAX_METADATA + 1)
+            if len(data) > MAX_METADATA:
+                return None
+            abc = data.decode("utf-8")
+        info = score_info(abc)
+        if not math.isfinite(info["duration_seconds"]):
+            return None
+    except (ValueError, OverflowError, OSError):
+        # A nonstandard or missing score must not hide the rest of the approved job.
+        return None
+    return {"tempo": info["tempo"], "meter": info["meter"], "bars": info["bars"],
+            "duration_seconds": info["duration_seconds"], "intro_bars": sum(info["bars_per_intro_block"]),
+            "trimmed_bars": selection.get("trimmed_bars"), "trim_intro_blocks": selection.get("trim_intro_blocks")}
 
 
 class Queue:
@@ -99,6 +129,8 @@ class Queue:
                 db.execute("ALTER TABLE jobs ADD COLUMN duration_seconds REAL")
             if "instrumental" not in columns:
                 db.execute("ALTER TABLE jobs ADD COLUMN instrumental INTEGER NOT NULL DEFAULT 0")
+            if "selection" not in columns:
+                db.execute("ALTER TABLE jobs ADD COLUMN selection TEXT")
             db.execute(f"CREATE UNIQUE INDEX IF NOT EXISTS single_active ON jobs((1)) WHERE status IN {ACTIVE}")
 
     def configure_engine(self, name, client):
@@ -245,7 +277,8 @@ class Queue:
             db.close()
 
     def enqueue(self, draft_id: str, request: str, brief: dict, reference: Path | None = None,
-                *, usage: dict | None = None, owner: str = "admin", abc: str | None = None, seed: int | None = None) -> str:
+                *, usage: dict | None = None, owner: str = "admin", abc: str | None = None, seed: int | None = None,
+                selection: dict | None = None) -> str:
         with self._db() as db:
             db.execute("BEGIN IMMEDIATE")
             if db.execute("SELECT 1 FROM jobs WHERE id=? AND owner=?", (draft_id, owner)).fetchone():
@@ -257,11 +290,13 @@ class Queue:
                 raise ValueError("YuE2 не поддерживает аудиореференсы. Снимите референс перед отправкой.")
             payload = self.engine.payload(brief, abc=abc, seed=seed)
             row = db.execute("""
-                INSERT INTO jobs(id, owner, request, brief, payload, usage, created_at, instrumental, engine, ace_config, status, stage)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'queued', 'В очереди') RETURNING seq, id
+                INSERT INTO jobs(id, owner, request, brief, payload, usage, created_at, instrumental, engine, ace_config,
+                                 selection, status, stage)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'queued', 'В очереди') RETURNING seq, id
             """, (draft_id, owner, request, json.dumps(brief, ensure_ascii=False),
                   json.dumps(payload, ensure_ascii=False), json.dumps(usage) if usage is not None else None,
-                  time.time(), brief.get("instrumental", False), self.engine_name, self.configuration_id)).fetchone()
+                  time.time(), brief.get("instrumental", False), self.engine_name, self.configuration_id,
+                  json.dumps(selection, ensure_ascii=False) if selection else None)).fetchone()
             if reference is not None:
                 suffix = reference.suffix.lower()
                 if not (suffix[1:].isalnum() and len(suffix) <= 8):
@@ -352,7 +387,7 @@ class Queue:
     async def history_detail(self, job_id: str, owner: str = "admin") -> dict | None:
         with self._db() as db:
             row = db.execute("""
-                SELECT seq, engine, payload, clip, status, ready_at, status_since, submitted_at,
+                SELECT seq, engine, payload, brief, selection, clip, status, ready_at, status_since, submitted_at,
                        duration_seconds, usage, instrumental
                 FROM jobs WHERE id=? AND owner=? AND status != 'removed'
             """, (job_id, owner)).fetchone()
@@ -367,15 +402,21 @@ class Queue:
             if current is None:
                 return None
             detail["duration_seconds"] = current["duration_seconds"]
-        payload = json.loads(row["payload"]) if row["payload"] is not None else None
-        lyrics = None
-        if payload is not None:
-            words = payload.get("request", {}).get("lyrics") if row["engine"] == "yue2" else payload.get("lyrics")
-            lyrics = words if isinstance(words, str) else None
-        return {**detail, "payload": payload, "has_reference": row["clip"] is not None,
-                "engine": row["engine"], "lyrics": lyrics,
-                "has_score": (row["engine"] == "yue2" and row["status"] == "ready"
-                              and (self.tracks / f"{row['seq']}.abc").is_file()),
+        payload = _saved_object(row["payload"])
+        selection = _saved_object(row["selection"]) or {}
+        yue = row["engine"] == "yue2"
+        request = (payload or {}).get("request") if yue else payload
+        words = request.get("lyrics") if isinstance(request, dict) else None
+        options = request.get("options") if yue and isinstance(request, dict) else None
+        abc = options.get("abc") if isinstance(options, dict) else None
+        path = self.tracks / f"{row['seq']}.abc"
+        has_score = yue and row["status"] == "ready" and path.is_file()
+        score = None
+        if isinstance(abc, str) or has_score:
+            score = await asyncio.to_thread(_history_score, abc if isinstance(abc, str) else None, path, selection)
+        return {**detail, "brief": _saved_object(row["brief"]), "payload": payload, "has_reference": row["clip"] is not None,
+                "engine": row["engine"], "lyrics": words if isinstance(words, str) else None,
+                "has_score": has_score, "score_parameters": score, "reference_name": selection.get("reference_name"),
                 "instrumental": bool(row["instrumental"])}
 
     @contextmanager
@@ -446,7 +487,8 @@ class Queue:
             # Keep only a tombstone so a delayed second approval cannot resubmit.
             db.execute(f"""
                 UPDATE jobs SET status='removed', request='', brief='', stage='', remote_id=NULL,
-                    audio_route=NULL, error=NULL, payload=NULL, usage=NULL, duration_seconds=NULL, clip=NULL, instrumental=0
+                    audio_route=NULL, error=NULL, payload=NULL, usage=NULL, selection=NULL,
+                    duration_seconds=NULL, clip=NULL, instrumental=0
                     WHERE {filters}
             """, params)
         for row in rows:

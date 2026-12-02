@@ -123,17 +123,19 @@ async def test_shared_worker_keeps_queue_history_audio_and_variants_private(two_
 
 
 @pytest.mark.skipif(not shutil.which("ffmpeg"), reason="FFmpeg is required to save a reference")
-async def test_reference_presets_preview_crop_and_attachment_are_private(two_studios):
+async def test_reference_presets_preview_crop_and_attachment_are_private(two_studios, tmp_path):
     owner, operator = two_studios
     raw = io.BytesIO()
     with wave.open(raw, "wb") as track:
         track.setparams((1, 2, 48000, 0, "NONE", ""))
         track.writeframes(b"\0\0" * 48000)
+    presets = []
     for client, other, name in [(owner, operator, "Ритм владельца"), (operator, owner, "Ритм артиста")]:
         saved = await client.post("/api/references", files={"file": ("drums.wav", raw.getvalue(), "audio/wav")},
                                   data={"start": 0, "end": 1, "name": name})
         assert saved.status_code == 201
         key = saved.json()["id"]
+        presets.append((client, other, key, name))
         preview = f"/api/references/{key}/audio"
         assert (await client.get(preview)).status_code == 200
         assert (await other.get(preview)).status_code == 404
@@ -149,6 +151,19 @@ async def test_reference_presets_preview_crop_and_attachment_are_private(two_stu
         state = (await other.get("/api/state")).json()
         assert next(item for item in state["drafts"] if item["id"] == draft["id"])["reference_id"] is None
         assert state["jobs"] == []
+
+    for client, other, key, name in presets:
+        draft = await make_draft(client, "Песня с пресетом")
+        approved = {"brief": draft["brief"], "reference_id": key}
+        (await client.post(f"/api/drafts/{draft['id']}/approve", json=approved)).raise_for_status()
+        # History survives subsequent changes to the studio's preset library.
+        owner_id = client.headers["X-Studio-Id"]
+        directory = tmp_path if owner_id == "admin" else tmp_path / "studios" / owner_id
+        (directory / "references" / key / "name.txt").unlink()
+        history = "/api/history/" + draft["id"]
+        detail = (await client.get(history)).raise_for_status().json()
+        assert detail["has_reference"] and detail["reference_name"] == name
+        assert (await other.get(history)).status_code == 404
 
 
 @pytest.mark.skipif(not shutil.which("ffmpeg"), reason="FFmpeg is required for the generated audio")

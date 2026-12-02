@@ -174,12 +174,26 @@ async def test_score_preview_edits_private_draft_and_publishes_playable_track(st
         assert payload["score"]["meter"] == "2/4"
         await pw.expect(page.locator("#jobs")).to_contain_text("Прошло", timeout=10000)
         await pw.expect(page.locator("#jobs progress")).to_have_count(0)
-        await page.locator(".history-row summary").click()
-        await pw.expect(page.locator(".history-content")).to_contain_text("Текст для YuE2")
+        await page.locator(".history-details > summary").click()
+        history = page.locator(".history-content")
+        await pw.expect(history).to_contain_text("Текст для YuE2")
+        brief = history.locator(".history-brief")
+        await pw.expect(brief).to_contain_text("По подготовленной партитуре")
+        await pw.expect(brief.get_by_text("Темп черновика", exact=True).locator("+ dd")).to_have_text("115 BPM")
+        details = history.locator(".history-score-params")
+        for label, value in (("Темп партитуры", "120 BPM"), ("Размер партитуры", "2/4"), ("Тактов в треке", "2"),
+                             ("Расчётная длительность", "0:02"), ("Тактов вступления", "0"),
+                             ("Убрано тактов вступления", "5"), ("Убрано блоков вступления", "2")):
+            await pw.expect(details.get_by_text(label, exact=True).locator("+ dd")).to_have_text(value)
+        await pw.expect(history.locator(".history-engine-params")).to_contain_text("guidance_scale")
+        await history.locator(".generation-payload > summary").click()
+        sent = json.loads(await history.locator(".generation-payload pre").inner_text())
+        assert sent == {"model": "yue2", "request": upstream.yue_requests[-1]}
     finally:
         upstream.finish_track.set()
     link = page.get_by_role("link", name="Скачать партитуру ABC")
     await pw.expect(link).to_be_visible(timeout=10000)
+    await pw.expect(history.locator(".generation-payload pre")).to_be_visible()
     score = await page.request.get(await link.get_attribute("href"))
     abc = await score.text()
     assert score.ok and "Q:1/4=120" in abc and "M:2/4" in abc
@@ -250,15 +264,28 @@ async def test_engine_switch_preserves_incompatible_ace_draft_fields(studio, ups
     await pw.expect(page.locator("#generation-blocker")).to_be_visible()
     await page.locator("#brief-instrumental").uncheck()
     await page.locator("#brief-lyrics").fill("[Verse]\nУтро над рекой")
-    upstream.finish_track.set()
-    async with page.expect_request("**/approve") as approval:
-        await page.locator("#approve-draft").click()
-    sent = (await approval.value).post_data_json
-    assert sent["expected_engine"] == "yue2" and "score" not in sent
-    assert sent["brief"]["duration"] == 150
+    try:
+        async with page.expect_request("**/approve") as approval:
+            await page.locator("#approve-draft").click()
+        sent = (await approval.value).post_data_json
+        assert sent["expected_engine"] == "yue2" and "score" not in sent
+        assert sent["brief"]["duration"] == 150
+        await page.locator(".history-details > summary").click()
+        history = page.locator(".history-content")
+        await pw.expect(history.locator(".history-brief")).to_contain_text("Прямая генерация")
+        await pw.expect(history.locator(".history-score-params")).to_have_count(0)
+    finally:
+        upstream.finish_track.set()
     await pw.expect(page.locator(".history-listen")).to_be_visible(timeout=10000)
     task, = upstream.yue_requests
     assert "abc" not in task["options"] and "stop_after" not in task["options"]
+    # A one-shot job first learns its actual score when the server returns the audio.
+    actual = history.locator(".history-score-params")
+    for label, value in (("Темп партитуры", "90 BPM"), ("Размер партитуры", "6/8"), ("Тактов в треке", "4"),
+                         ("Расчётная длительность", "0:08"), ("Тактов вступления", "2")):
+        await pw.expect(actual.get_by_text(label, exact=True).locator("+ dd")).to_have_text(value)
+    await history.locator(".generation-payload > summary").click()
+    assert json.loads(await history.locator(".generation-payload pre").inner_text()) == {"model": "yue2", "request": task}
 
 
 async def test_offline_generator_keeps_lyrics_editable_and_blocks_planning_and_approval(studio, upstream):

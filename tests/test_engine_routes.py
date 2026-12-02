@@ -97,6 +97,14 @@ async def test_score_render_and_one_shot_share_history_and_protect_files(tmp_pat
         path = "/api/history/" + track_id
         detail = (await client.get(path)).raise_for_status().json()
         assert detail["engine"] == "yue2" and detail["has_score"] and detail["lyrics"] == BRIEF["lyrics"]
+        assert detail["brief"] == {**BRIEF, "instrumental": False}
+        assert detail["payload"]["request"]["options"] == calls[2]
+        assert detail["score_parameters"] == {"tempo": 125, "meter": "3/4", "bars": 1, "duration_seconds": 1.44,
+                                              "intro_bars": 0, "trim_intro_blocks": 1, "trimmed_bars": 1}
+        direct = (await client.get("/api/history/" + drafts[1]["id"])).raise_for_status().json()
+        assert direct["score_parameters"] == {"tempo": 90, "meter": "4/4", "bars": 2,
+                                              "duration_seconds": pytest.approx(5 + 1/3), "intro_bars": 1,
+                                              "trim_intro_blocks": None, "trimmed_bars": None}
         assert (await client.get(path + "/score")).text == calls[2]["abc"]
         part = await client.get("/api/audio/" + track_id, headers={"Range": "bytes=0-3"})
         assert (part.status_code, part.headers["content-type"], part.content) == (206, "audio/flac", b"fLaC")
@@ -104,11 +112,14 @@ async def test_score_render_and_one_shot_share_history_and_protect_files(tmp_pat
         (await client.post("/api/admin/users", json=credentials)).raise_for_status()
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://panel.test") as other:
             await other.post("/login", data=credentials)
+            assert (await other.get(path)).status_code == 404
             assert (await other.get(path + "/score")).status_code == 404
             assert (await other.get("/api/audio/" + track_id)).status_code == 404
             assert (await other.post("/api/admin/engine/resume", json={"token": "x"})).status_code == 403
         (await client.delete(path)).raise_for_status()
         assert (await client.get(path + "/score")).status_code == 404
+        with app.state.queue._db() as db:
+            assert db.execute("SELECT selection FROM jobs WHERE id=?", (track_id,)).fetchone()[0] is None
 
 
 async def test_offline_or_changed_engine_keeps_draft(tmp_path):

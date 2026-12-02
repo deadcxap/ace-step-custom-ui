@@ -1,6 +1,7 @@
 """Browser acceptance for notification sounds and playback of completed songs."""
 
 import asyncio
+import json
 import re
 
 import pytest
@@ -193,7 +194,7 @@ async def test_reload_recovers_a_completion_without_replaying_history(studio, up
     assert await page.evaluate("heard") == {"notes": [], "tracks": []}
 
 
-async def test_history_and_player_share_approved_lyrics_across_track_changes(studio):
+async def test_history_and_player_share_approved_lyrics_across_track_changes(studio, upstream):
     page = studio
     await configure_audio(page, "off", False)
     lyrics = "[Verse - quiet]\nЛапы в руки (пора)\n\n[Chorus]\n[shout] Вместе!"
@@ -213,7 +214,7 @@ async def test_history_and_player_share_approved_lyrics_across_track_changes(stu
         await submit_song(page, "Авторский текст", lyrics)
         await asyncio.wait_for(first_read.wait(), timeout=15)
         first = page.locator(".history-row").filter(has_text="Авторский текст")
-        await first.locator("summary").click()
+        await first.locator(".history-details > summary").click()
         await submit_song(page, "Другой трек", "[Intro]\nПесня льётся")
         second = page.locator(".history-row").filter(has_text="Другой трек")
         await second.get_by_role("button", name="Слушать").click()
@@ -221,9 +222,17 @@ async def test_history_and_player_share_approved_lyrics_across_track_changes(stu
         await pw.expect(display).to_have_text("Песня льётся")
         release.set()
         await pw.expect(first.get_by_text("Текст для ACE-Step", exact=True)).to_be_visible()
-        assert await first.locator(".song-text").last.text_content() == lyrics
+        assert await first.locator(".history-lyrics .song-text").text_content() == lyrics
         await pw.expect(display).to_have_text("Песня льётся")
         await pw.expect(first.locator(".history-content")).to_contain_text("vocal_language")
+        brief = first.locator(".history-brief")
+        for label, value in (("Темп черновика", "115 BPM"), ("Длительность", "Авто"), ("Язык вокала", "Русский"),
+                             ("Режим", "Вокал")):
+            await pw.expect(brief.get_by_text(label, exact=True).locator("+ dd")).to_have_text(value)
+        await first.locator(".generation-payload > summary").click()
+        payload = json.loads(await first.locator(".generation-payload pre").inner_text())
+        assert payload == upstream.submissions[0]
+        assert payload["time_signature"] == "4" and "audio_duration" not in payload
         await pw.expect(first.locator(".history-metrics")).to_contain_text("Трек 0:02")
         # Only the draft and its initial lyric review were requested.
         await pw.expect(first.locator(".history-metrics")).to_contain_text("Токены OpenRouter — 230")
@@ -264,14 +273,14 @@ async def test_history_keeps_open_entry_and_focus_while_job_finishes(studio, ups
     row = page.locator(".history-row").filter(has_text="Уже в истории")
     await pw.expect(page.locator("#history-count")).to_have_text("1")
     await pw.expect(row.get_by_role("button", name="Удалить")).to_have_count(0)
-    summary = row.locator("summary")
+    summary = row.locator(".history-details > summary")
     await summary.click()
-    await pw.expect(row.locator(".song-text").last).to_have_text("[Verse]\nСтрока до подтверждения")
+    await pw.expect(row.locator(".history-lyrics .song-text")).to_have_text("[Verse]\nСтрока до подтверждения")
     upstream.held_tasks.remove(1)
     await pw.expect(row.get_by_role("link", name="Скачать")).to_be_visible(timeout=10000)
     await pw.expect(row.locator(".history-status")).to_have_text("Готово")
     await pw.expect(summary).to_be_focused()
-    await pw.expect(row.locator("details")).to_have_attribute("open", "")
+    await pw.expect(row.locator(".history-details")).to_have_attribute("open", "")
 
 
 async def test_history_variant_opens_editable_copy_without_ordering_audio(studio, upstream):
@@ -289,8 +298,27 @@ async def test_history_variant_opens_editable_copy_without_ordering_audio(studio
     assert upstream.drafts == 1
     rows = page.locator(".history-row")
     for index, lyrics in enumerate(("[Chorus]\nДругой", "[Chorus]\nПервый")):
-        await rows.nth(index).locator("summary").click()
-        await pw.expect(rows.nth(index).locator(".song-text").last).to_have_text(lyrics)
+        await rows.nth(index).locator(".history-details > summary").click()
+        await pw.expect(rows.nth(index).locator(".history-lyrics .song-text")).to_have_text(lyrics)
+
+
+async def test_instrumental_history_keeps_chosen_meter_and_fixed_duration(studio, upstream):
+    upstream.instrumental = True
+    await studio.locator("#request").fill("Джазовое соло")
+    await studio.locator("#create-draft").click()
+    await studio.locator("#brief-duration").fill("75")
+    await studio.locator("#brief-time").select_option("3")
+    await studio.locator("#approve-draft").click()
+    await studio.locator(".history-details > summary").click()
+    brief = studio.locator(".history-brief")
+    await pw.expect(brief).to_contain_text("Инструментал")
+    await pw.expect(brief.get_by_text("Размер", exact=True).locator("+ dd")).to_contain_text("3")
+    await pw.expect(brief.get_by_text("Длительность", exact=True).locator("+ dd")).to_contain_text("75")
+    await studio.locator(".generation-payload > summary").click()
+    payload = json.loads(await studio.locator(".generation-payload pre").inner_text())
+    await pw.expect(studio.locator(".history-listen")).to_be_visible(timeout=10000)
+    assert upstream.submissions == [payload]
+    assert payload["lyrics"] == "[Instrumental]" and payload["vocal_language"] == "unknown"
 
 
 async def test_player_keeps_lyrics_collapsed_across_songs(studio):
