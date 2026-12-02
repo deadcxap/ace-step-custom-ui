@@ -320,7 +320,7 @@ async def test_legacy_history_migrates_and_measures_saved_tracks_once(tmp_path, 
     with queue._db() as db:
         db.execute("UPDATE jobs SET status='ready', submitted_at=100, ready_at=137 WHERE id IN ('old','newer')")
         db.execute("UPDATE jobs SET brief='broken json' WHERE id='damaged'")
-        for column in ("payload", "usage", "duration_seconds"):
+        for column in ("payload", "usage", "duration_seconds", "engine", "selection"):
             db.execute(f"ALTER TABLE jobs DROP COLUMN {column}")
 
     measured = []
@@ -339,11 +339,14 @@ async def test_legacy_history_migrates_and_measures_saved_tracks_once(tmp_path, 
     assert measured == ["3.mp3", "2.mp3"]
     restarted = Queue(tmp_path, generator)
     detail = await restarted.history_detail("old")
-    assert detail == {"payload": generation_payload(BRIEF), "has_reference": False, "instrumental": False,
+    assert detail == {"brief": BRIEF, "payload": generation_payload(BRIEF), "has_reference": False,
+                      "reference_name": None, "instrumental": False, "score_parameters": None,
+                      "engine": "ace_step", "lyrics": BRIEF["lyrics"], "has_score": False,
                       "elapsed_seconds": 37, "duration_seconds": 97.2, "usage": None}
     assert measured == ["3.mp3", "2.mp3"]
     assert restarted.state()[-1]["status"] == "failed" and generator.submissions == []
-    assert (await restarted.history_detail("damaged"))["payload"] is None
+    damaged = await restarted.history_detail("damaged")
+    assert damaged["payload"] is None and damaged["brief"] is None
     assert await restarted.history_detail("removed") is None
 
 

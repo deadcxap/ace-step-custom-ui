@@ -18,7 +18,7 @@ def filter_access_log(record: logging.LogRecord) -> bool:
         return True
     path = target.partition("?")[0]
     record.args = (client, method, path, protocol, status)
-    if method == "GET" and path in {"/api/state", "/api/health"} and (200 <= status < 300 or status == 304):
+    if method == "GET" and path in {"/api/state", "/api/health", "/api/admin/engine"} and (200 <= status < 300 or status == 304):
         return logging.getLogger("uvicorn.access").isEnabledFor(logging.DEBUG)
     return True
 
@@ -28,7 +28,7 @@ def log_startup() -> None:
     version = os.getenv("PANEL_BUILD_VERSION")
     if not version:
         try:
-            version = metadata.version("ace-step-custom-ui")
+            version = metadata.version("musicgen-custom-ui")
         except metadata.PackageNotFoundError:
             version = "из исходников"
     commit = os.getenv("PANEL_BUILD_COMMIT") or "не указан при сборке"

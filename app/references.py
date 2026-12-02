@@ -46,6 +46,14 @@ class References:
         clip = self.directory / id / "clip.wav"
         return clip if clip.is_file() else None
 
+    def preset_name(self, id: str) -> str | None:
+        if not CLIP_ID.fullmatch(id):
+            return None
+        try:
+            return (self.directory / id / "name.txt").read_text(encoding="utf-8")
+        except FileNotFoundError:
+            return None
+
     def presets(self) -> list[dict]:
         presets = [
             {"id": name.parent.name, "name": name.read_text(encoding="utf-8")}
@@ -115,9 +123,7 @@ class References:
                             seconds = wav.getnframes() / wav.getframerate()
                         # Browser resampling can shift the decoded endpoint by a few samples.
                         if abs(seconds - end) < 0.001 and (seconds <= RECOMMENDED_MAX_SECONDS or long_confirmed):
-                            saved_name = source.parent / "name.txt"
-                            return {"id": source_id,
-                                    "name": saved_name.read_text(encoding="utf-8") if saved_name.exists() else None}
+                            return {"id": source_id, "name": self.preset_name(source_id)}
                 clip_id = uuid4().hex
                 prepared = work / clip_id
                 prepared.mkdir()

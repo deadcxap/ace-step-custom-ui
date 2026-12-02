@@ -10,6 +10,7 @@ from tests.test_studios import make_draft
 @pytest.mark.parametrize(("method", "path", "status", "level", "visible"), [
     ("GET", "/api/state", 200, logging.INFO, False),
     ("GET", "/api/health", 304, logging.INFO, False),
+    ("GET", "/api/admin/engine", 200, logging.INFO, False),
     ("GET", "/api/state", 200, logging.DEBUG, True),
     ("GET", "/api/state", 401, logging.INFO, True),
     ("GET", "/api/health", 503, logging.INFO, True),

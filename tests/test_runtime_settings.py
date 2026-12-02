@@ -129,9 +129,10 @@ async def test_running_generation_pins_its_ace_target_across_updates_and_restart
     async with app.router.lifespan_context(app):
         queue = app.state.queue
         await asyncio.sleep(0)
+        assert await app.state.health.generation_available()
         queue.enqueue("song", "a song", BRIEF)
         await queue._step()
-        assert seen == [("first.test", "/release_task")]
+        assert seen == [("first.test", "/v1/stats"), ("first.test", "/release_task")]
         with pytest.raises(HTTPException) as rejection:
             await app.state.runtime.update({"ACE_API_URL": "http://second.test"})
         assert rejection.value.status_code == 409
@@ -145,7 +146,7 @@ async def test_running_generation_pins_its_ace_target_across_updates_and_restart
         queue = app.state.queue
         await queue._step()
         assert queue.state()[0]["error"] == RESTORE_CONFIGURATION
-        assert seen == [("first.test", "/release_task"), ("first.test", "/query_result")]
+        assert seen == [("first.test", "/v1/stats"), ("first.test", "/release_task"), ("first.test", "/query_result")]
         await app.state.runtime.update({"ACE_API_URL": "http://first.test"})
         await queue._step()
         assert seen[-1] == ("first.test", "/query_result")

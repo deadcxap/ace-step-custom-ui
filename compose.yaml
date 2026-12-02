@@ -1,6 +1,6 @@
 services:
   panel:
-    image: ghcr.io/deadcxap/ace-step-custom-ui:latest
+    image: ghcr.io/deadcxap/musicgen-custom-ui:latest
     user: panel
     env_file:
       - .env

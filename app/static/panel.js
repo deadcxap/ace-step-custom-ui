@@ -114,6 +114,7 @@ let saveTimer = null;
 let draftWrite = Promise.resolve();
 let lyricEdits = null;
 let draftBusy = false;
+let preparingScore = false;
 let creating = false;
 let refreshing = 0;
 let stateVersion = 0;
@@ -134,7 +135,9 @@ const lyricReview = createLyricReview(
 const historyPath = (id) => "/api/history/" + encoded(id);
 const audioPath = (id) => "/api/audio/" + encoded(id);
 const refPath = (id) => "/api/references/" + encoded(id) + "/audio";
-const active = (job) => ["queued", "running"].includes(job.status) || (job.status === "timed_out" && !job.deletable);
+const active = (job) => ["queued", "running", "uncertain"].includes(job.status) || (job.status === "timed_out" && !job.deletable);
+const engineName = engine => engine === "yue2" ? "YuE2" : "ACE-Step";
+const scoreEditor = createYueScoreEditor(renderEngineControls);
 function fillSelect(select, options, value) {
   if (select.options.length !== options.length || options.some(([id, name], i) =>
     select.options[i].value !== id || select.options[i].text !== name)) {
@@ -152,18 +155,48 @@ function renderDraftList() {
   fillSelect(el("draft-picker"), drafts.map(draft => [draft.id, draft.request]), selectedDraft);
   lyricReview.observe(drafts.find(item => item.id === selectedDraft));
   renderRefLabel();
+  renderEngineControls();
 }
 function renderRefLabel() {
+  const yue = state.engine === "yue2";
   const preset = state.presets.find(item => item.id === referenceId);
+  el("reference-row").hidden = yue && !referenceId;
+  el("open-reference").hidden = yue;
   el("open-reference").dataset.selected = String(Boolean(referenceId));
   el("open-reference").setAttribute("aria-label", referenceId ? "Аудиореференс выбран. Изменить" : "Аудиореференс");
-  el("ref-label").textContent = preset?.name || "";
-  el("ref-label").hidden = !preset?.name;
+  const label = yue && referenceId ? "Аудиореференс ACE-Step" + (preset ? " «" + preset.name + "»" : "") : preset?.name;
+  message("ref-label", label);
   el("remove-reference").hidden = !referenceId;
   const draft = state.drafts.find(item => item.id === selectedDraft);
-  el("missing-reference").hidden = !draft?.missing_reference || Boolean(referenceId);
+  el("missing-reference").hidden = yue || !draft?.missing_reference || Boolean(referenceId);
+  el("apply-reference").hidden = yue;
+  el("ref-engine-hint").hidden = !yue;
 }
 const briefFields = ["style", "bpm", "time", "duration", "lyrics", "language"];
+function renderEngineControls() {
+  if (!selectedDraft) return;
+  const yue = state.engine === "yue2";
+  const brief = draftPayload().brief;
+  for (const id of ["meter-field", "duration-field", "duration-hint"]) el(id).hidden = yue;
+  el("brief-time").disabled = yue;
+  el("brief-duration").disabled = yue;
+  if (!yue && !draftBusy && !el("brief-duration").validity.valid) el("save-status").textContent = "Есть изменения";
+  el("language-field").hidden = brief.instrumental || yue;
+  el("brief-language").disabled = brief.instrumental || yue;
+  el("yue-hint").hidden = !yue;
+  el("brief-instrumental").disabled = yue && !brief.instrumental;
+  const health = state.health?.services?.ace;
+  let issue = "";
+  if (health?.status === "red") issue = engineName(state.engine) + " недоступен. Черновик можно редактировать.";
+  else if (health?.failures > 0) issue = "Проверяем связь с " + engineName(state.engine) + ". Черновик можно редактировать.";
+  else if (yue && brief.instrumental) issue = "Для YuE2 снимите отметку «Инструментал» и добавьте текст песни.";
+  else if (yue && referenceId) issue = "Чтобы отправить песню в YuE2, уберите прикреплённый аудиореференс.";
+  const draft = state.drafts.find(item => item.id === selectedDraft);
+  scoreEditor.sync(draft, brief);
+  const scoreIssue = scoreEditor.render(yue, issue, preparingScore);
+  message("generation-blocker", issue || scoreIssue);
+  el("approve-access").disabled = Boolean(issue || scoreIssue || preparingScore);
+}
 function showDraftMode() {
   const instrumental = el("brief-instrumental").checked;
   el("lyrics-field").hidden = instrumental;
@@ -208,6 +241,7 @@ function displayDraft(draft) {
   selectedDraft = draft?.id || null;
   lyricEdits = null;
   cache("studio.selected", selectedDraft);
+  scoreEditor.open(draft);
   el("draft-panel").hidden = !draft;
   el("save-status").textContent = "";
   if (!draft) {
@@ -218,6 +252,8 @@ function displayDraft(draft) {
   const local = readCache("studio.edit." + draft.id);
   const values = local?.brief || draft.brief;
   for (const key of briefFields) el("brief-" + key).value = values[key] ?? (key === "language" ? "ru" : "");
+  const unfinishedDuration = readCache("studio.unfinishedDuration." + draft.id);
+  if (unfinishedDuration !== null) el("brief-duration").value = unfinishedDuration;
   el("brief-instrumental").checked = Boolean(values.instrumental);
   showDraftMode();
   lyricEdits = restoreLyricEdits(draft, local);
@@ -226,6 +262,7 @@ function displayDraft(draft) {
   referenceId = local ? local.reference_id : draft.reference_id;
   el("draft-request").textContent = draft.request;
   renderRefLabel();
+  renderEngineControls();
   if (local) markChanged();
 }
 function draftPayload() {
@@ -240,8 +277,20 @@ function draftPayload() {
   }
   return {brief, reference_id: referenceId || null};
 }
+function serverDraftPayload(payload, id, engine) {
+  const duration = payload.brief.duration;
+  const field = el("brief-duration");
+  if (engine !== "yue2" || duration == null ||
+      (Number.isInteger(duration) && duration >= Number(field.min) && duration <= Number(field.max))) return payload;
+  // Use the last acknowledged value after earlier writes finish. Keep the unfinished input in this tab.
+  const saved = state.drafts.find(draft => draft.id === id);
+  return {...payload, brief: {...payload.brief, duration: saved?.brief.duration ?? null}};
+}
 function markChanged() {
   if (!selectedDraft) return;
+  renderEngineControls();
+  const duration = el("brief-duration");
+  if (!duration.validity.valid) cache("studio.unfinishedDuration." + selectedDraft, duration.value);
   cache("studio.edit." + selectedDraft, draftPayload());
   cacheLyricEdits(lyricEdits);
   el("save-status").textContent = "Есть изменения";
@@ -254,14 +303,15 @@ function persistDraft(nextReferenceId) {
   const attaching = nextReferenceId !== undefined;
   if (!id || !attaching && !readCache("studio.edit." + id) && el("save-status").textContent !== "Есть изменения") return draftWrite;
   // Words can be left blank while editing. Approval validates the whole form.
-  const valid = Array.from(el("brief-form").elements).every(field =>
+  const valid = briefFields.map(key => el("brief-" + key)).every(field =>
     !field.willValidate || field.validity.valid || (field.id === "brief-lyrics" && field.validity.valueMissing));
   const local = draftPayload();
   const signature = JSON.stringify(local);
+  const engine = state.engine;
   const journal = lyricEdits;
   const through = journal.acknowledged + journal.pending.length;
   const task = draftWrite.then(async () => {
-    const payload = {brief: local.brief, reference_id: attaching ? nextReferenceId : local.reference_id};
+    const payload = serverDraftPayload({...local, reference_id: attaching ? nextReferenceId : local.reference_id}, id, engine);
     if (!valid) {
       const saved = state.drafts.find(item => item.id === id);
       if (!saved) throw new Error("Черновик уже закрыт.");
@@ -305,7 +355,7 @@ function persistDraft(nextReferenceId) {
     else if (attaching && latest) cache("studio.edit." + id, {...latest, reference_id: nextReferenceId});
     if (selectedDraft !== id) return;
     if (valid && !journal.pending.length && JSON.stringify(draftPayload()) === signature) el("save-status").textContent = "Сохранено";
-    if (attaching) { referenceId = nextReferenceId; renderRefLabel(); }
+    if (attaching) { referenceId = nextReferenceId; renderRefLabel(); renderEngineControls(); }
   });
   draftWrite = task.catch(() => {});
   return task;
@@ -315,6 +365,7 @@ function lyricsLanguage(lyrics) {
   return (sung.match(/[а-яё]/gi) || []).length > (sung.match(/[a-z]/gi) || []).length ? "ru" : "en";
 }
 el("brief-fields").addEventListener("input", event => {
+  if (event.target.id === "brief-duration" && event.target.validity.valid) cache("studio.unfinishedDuration." + selectedDraft, null);
   if (event.target.id === "brief-instrumental") {
     showDraftMode();
     lyricReview.open(state.drafts.find(item => item.id === selectedDraft), lyricEdits?.pending);
@@ -345,6 +396,34 @@ function setDraftBusy(busy) {
   el("regen-draft").disabled = busy;
   updateCreateButtons();
 }
+el("prepare-score").addEventListener("click", async () => {
+  if (!selectedDraft || draftBusy || state.engine !== "yue2") return;
+  const id = selectedDraft;
+  const payload = draftPayload();
+  if (!payload.brief.lyrics.trim() || !payload.brief.style.trim() || !el("brief-bpm").validity.valid) {
+    message("error", "Для подготовки партитуры заполните текст, стиль и темп.");
+    return;
+  }
+  const save = persistDraft();
+  preparingScore = true;
+  setDraftBusy(true);
+  renderEngineControls();
+  message("error");
+  try {
+    await save;
+    const score = await api(draftPath(id) + "/score", "POST", {...serverDraftPayload(payload, id, "yue2"), expected_engine: "yue2"});
+    stateVersion++;
+    const draft = state.drafts.find(item => item.id === id);
+    if (draft) draft.score = score;
+  } catch (error) {
+    report(error);
+  } finally {
+    preparingScore = false;
+    setDraftBusy(false);
+    renderEngineControls();
+    if (selectedDraft === id && !el("score-preview").hidden) el("score-tempo").focus();
+  }
+});
 el("request").value = readCache("studio.request") || "";
 if (el("request").value) el("request").dispatchEvent(new Event("input"));
 el("request").addEventListener("input", () => cache("studio.request", el("request").value));
@@ -392,12 +471,17 @@ async function createVariant(id) {
 }
 async function changeDraft(operation) {
   if (!selectedDraft || draftBusy) return;
-  if (operation === "approve" && el("approve-draft").disabled) return;
+  if (operation === "approve" && el("approve-draft").matches(":disabled")) return;
   const id = selectedDraft;
   if (operation === "regenerate" && !await confirmAction("Пересоздать черновик?", "Текст песни и музыкальные параметры будут заменены новым вариантом.", "Пересоздать")) return;
   if (operation === "discard" && !await confirmAction("Отбросить черновик?", state.drafts.find(draft => draft.id === id)?.request || "Черновик будет удалён.", "Отбросить")) return;
   if (id !== selectedDraft) return;
   const payload = draftPayload();
+  if (operation === "approve") {
+    payload.expected_engine = state.engine || "ace_step";
+    const score = payload.expected_engine === "yue2" && scoreEditor.selection();
+    if (score) payload.score = score;
+  }
   clearTimeout(saveTimer);
   const pendingSave = operation === "regenerate" ? persistDraft() : draftWrite;
   setDraftBusy(true);
@@ -406,12 +490,14 @@ async function changeDraft(operation) {
   try {
     await pendingSave;
     let replacement = null;
-    if (operation === "approve") await api(draftPath(id) + "/approve", "POST", payload);
+    if (operation === "approve") await api(draftPath(id) + "/approve", "POST", serverDraftPayload(payload, id, payload.expected_engine));
     if (operation === "discard") await api(draftPath(id), "DELETE");
     if (operation === "regenerate") replacement = await api(draftPath(id) + "/regenerate", "POST", {instrumental: payload.brief.instrumental});
     stateVersion++;
     cache("studio.edit." + id, null);
     cache("studio.lyricEdits." + id, null);
+    cache("studio.score." + id, null);
+    cache("studio.unfinishedDuration." + id, null);
     cache("studio.language." + id, null);
     state.drafts = state.drafts.filter(item => item.id !== id);
     if (replacement) state.drafts.unshift(replacement);
@@ -441,6 +527,10 @@ function renderJobs() {
       row.append(action("Снять из очереди", "text-btn", async () => {
         await api("/api/queue/" + encoded(job.id), "DELETE"); await refresh();
       }));
+    } else if (job.engine === "yue2") {
+      row.append(dom("p", "meta", job.stage || "YuE2 генерирует трек"));
+      if (Number.isFinite(job.elapsed_seconds)) row.append(dom("p", "meta", "Прошло " + songTime(job.elapsed_seconds)));
+      if (job.error && job.error !== job.stage) row.append(dom("p", "danger", job.error));
     } else {
       const pct = typeof job.progress === "number" ? Math.round(job.progress) : null;
       const stage = job.stage || "Ожидаем ответ генератора";
@@ -492,7 +582,7 @@ function historyMetrics(job) {
 function getHistoryDetail(id) {
   if (!historyDetails.has(id)) {
     const request = api(historyPath(id)).catch(error => {
-      historyDetails.delete(id);
+      if (historyDetails.get(id) === request) historyDetails.delete(id);
       throw error;
     });
     historyDetails.set(id, request);
@@ -504,31 +594,120 @@ const parameterLabels = {
   bpm: "Темп", time_signature: "Размер", vocal_language: "Язык вокала", audio_duration: "Длина, с",
   thinking: "Обдумывание", use_cot_caption: "Переработка описания", use_cot_language: "Определение языка",
   batch_size: "Число треков", audio_format: "Формат",
+  model: "Модель", seed: "Seed", cot: "Планирование", guidance_scale: "Сила управления",
+  num_inference_steps: "Шаги",
 };
 
-async function showHistoryDetail(job, content) {
-  content.textContent = "Загрузка…";
-  try {
-    const data = await getHistoryDetail(job.id);
-    if (!content.isConnected) return;
-    const fields = data.payload;
-    if (!fields) { content.textContent = "Параметры ACE-Step для этой записи недоступны."; return; }
-    const params = dom("dl", "ace-params");
-    if (data.instrumental) params.append(dom("dt", "", "Режим"), dom("dd", "", "Инструментал"));
-    for (const [key, value] of Object.entries(fields)) {
-      if (key === "prompt" || key === "lyrics") continue;
-      params.append(dom("dt", "", parameterLabels[key] ? parameterLabels[key] + " (" + key + ")" : key),
-                    dom("dd", "", JSON.stringify(value)));
+function historySection(className, title) {
+  const section = dom("section", className);
+  section.append(dom("h3", "", title));
+  return section;
+}
+
+function historyParameters(rows) {
+  const list = dom("dl", "ace-params");
+  for (const [label, value] of rows) {
+    if (value != null) list.append(dom("dt", "", label), dom("dd", "", value));
+  }
+  return list;
+}
+
+function historyBrief(data, yue) {
+  const brief = data.brief;
+  const section = historySection("history-brief", "Утверждённый черновик");
+  const rows = [["Стиль и звучание", brief?.style], ["Режим", data.instrumental ? "Инструментал" : "Вокал"]];
+  if (yue && data.payload) {
+    rows.push(["Способ генерации", data.payload.request?.options?.abc ? "По подготовленной партитуре" : "Прямая генерация"]);
+  }
+  if (brief?.bpm != null) rows.push(["Темп черновика", brief.bpm + " BPM"]);
+  if (!yue) {
+    if (brief) {
+      rows.push(["Размер", brief.time], ["Длительность", brief.duration == null ? "Авто" : brief.duration + " с"]);
+      if (!data.instrumental) {
+        rows.push(["Язык вокала", {ru: "Русский", en: "Английский"}[brief.language] ?? brief.language]);
+      }
     }
-    params.append(dom("dt", "", "Аудиореференс"), dom("dd", "", data.has_reference ? "Приложен" : "Нет"));
-    content.replaceChildren(dom("h3", "", "Стиль и звучание"), dom("p", "song-text", fields.prompt), params,
-                            dom("h3", "", "Текст для ACE-Step"), dom("div", "song-text", fields.lyrics));
+    rows.push(["Аудиореференс", data.reference_name || (data.has_reference ? "Приложен" : "Нет")]);
+  }
+  section.append(historyParameters(rows));
+  return section;
+}
+
+function historyScoreParameters(score, planned) {
+  const section = historySection("history-score-params", planned ? "Утверждённая партитура" : "Партитура готового трека");
+  const rows = [
+    ["Темп партитуры", score.tempo + " BPM"], ["Размер партитуры", score.meter],
+    ["Тактов в треке", score.bars], ["Расчётная длительность", songTime(score.duration_seconds)],
+    ["Тактов вступления", score.intro_bars],
+  ];
+  if (planned) rows.push(["Убрано тактов вступления", score.trimmed_bars ?? "Нет данных"],
+                         ["Убрано блоков вступления", score.trim_intro_blocks ?? "Нет данных"]);
+  section.append(historyParameters(rows));
+  return section;
+}
+
+function historyDisclosure(className, label, text) {
+  const details = dom("details", className);
+  details.append(dom("summary", "", label), dom("pre", "", text));
+  return details;
+}
+
+async function showHistoryDetail(job, content) {
+  if (!content.firstElementChild) content.textContent = "Загрузка…";
+  const request = getHistoryDetail(job.id);
+  try {
+    const data = await request;
+    if (!content.isConnected || historyDetails.get(job.id) !== request) return;
+    const fields = data.payload;
+    const engine = data.engine || job.engine || "ace_step";
+    const name = engineName(engine);
+    const yue = engine === "yue2";
+    const options = fields?.request?.options;
+    const body = document.createDocumentFragment();
+    if (data.brief || fields) body.append(historyBrief(data, yue));
+    if (data.score_parameters) body.append(historyScoreParameters(data.score_parameters, Boolean(options?.abc)));
+    if (fields) {
+      const settings = historySection("history-engine-params", "Параметры запроса к " + name);
+      const paramsSent = yue ? {model: fields.model, seed: fields.request?.seed, ...options} : fields;
+      const rows = [];
+      const style = yue ? options?.style : fields.prompt;
+      if (style && style !== data.brief?.style) rows.push(["Стиль и звучание", style]);
+      for (const [key, value] of Object.entries(paramsSent)) {
+        if (["style", "prompt", "lyrics", "abc"].includes(key)) continue;
+        const label = parameterLabels[key] ? parameterLabels[key] + " (" + key + ")" : key;
+        rows.push([label, typeof value === "string" ? value : JSON.stringify(value)]);
+      }
+      settings.append(historyParameters(rows));
+      body.append(settings);
+    } else {
+      body.append(dom("p", "meta", "Параметры " + name + " для этой записи недоступны."));
+    }
+    if (data.lyrics != null || data.brief?.lyrics) {
+      const words = historySection("history-lyrics", data.lyrics != null ? "Текст для " + name : "Текст черновика");
+      words.append(dom("div", "song-text", data.lyrics ?? data.brief.lyrics));
+      body.append(words);
+    }
+    if (options?.abc) body.append(historyDisclosure("submitted-score", "Отправленная партитура ABC", options.abc));
+    if (fields) body.append(historyDisclosure("generation-payload", "Полный запрос к " + name, JSON.stringify(fields, null, 2)));
+    if (data.has_score) {
+      const link = dom("a", "button-link history-score-download", "Скачать партитуру ABC");
+      link.href = historyPath(job.id) + "/score";
+      link.download = "song-" + job.id + ".abc";
+      body.append(link);
+    }
+    // Keep an open request readable when a finished job gains its score and download link.
+    for (const previous of content.querySelectorAll("details[open]")) {
+      const current = body.querySelector("details." + previous.className);
+      if (current) current.open = true;
+    }
+    content.replaceChildren(body);
     if (data.duration_seconds != null) {
       const current = state.jobs.find(item => item.id === job.id);
       if (current) content.closest(".history-row").querySelector(".history-metrics").textContent =
         historyMetrics({...current, duration_seconds: data.duration_seconds});
     }
   } catch {
+    if (!content.isConnected || (historyDetails.has(job.id) && historyDetails.get(job.id) !== request)) return;
     content.replaceChildren(dom("p", "meta", "Не удалось загрузить параметры."),
                             action("Повторить", "text-btn", () => showHistoryDetail(job, content)));
   }
@@ -553,7 +732,7 @@ function createHistoryRow(job) {
   const info = dom("div");
   const date = new Date(job.created_at * 1000).toLocaleString("ru", {day:"2-digit",month:"2-digit",year:"numeric",hour:"2-digit",minute:"2-digit"});
   const metrics = dom("p", "meta history-metrics");
-  metrics.title = "Время генерации считается от отправки в ACE-Step до сохранения MP3 или ошибки.";
+  metrics.title = "Время генерации считается от отправки в генератор до сохранения трека или ошибки.";
   const status = dom("p", "meta", date + " · ");
   status.append(dom("span", "history-status"));
   info.append(dom("div", "item-title", job.request), status, dom("p", "danger history-error"), metrics);
@@ -569,7 +748,7 @@ function createHistoryRow(job) {
                  labelHistoryIcon(variant, "repeat", "Ещё вариант"), labelHistoryIcon(remove, "delete", "Удалить"));
   const details = dom("details", "history-details");
   const content = dom("div", "history-content");
-  details.append(dom("summary", "", "Параметры ACE-Step"), content);
+  details.append(dom("summary", "", "Параметры " + engineName(job.engine)), content);
   details.addEventListener("toggle", () => { if (details.open) showHistoryDetail(job, content); });
   row.append(info, actions, details);
   return row;
@@ -587,6 +766,11 @@ function renderHistory(history) {
   }
   history.forEach((job, index) => {
     const row = rows.get(job.id) || createHistoryRow(job);
+    if (job.engine === "yue2" && row.dataset.status && row.dataset.status !== job.status && job.status === "ready") {
+      historyDetails.delete(job.id);
+      if (row.querySelector("details").open) showHistoryDetail(job, row.querySelector(".history-content"));
+    }
+    row.dataset.status = job.status;
     const stage = job.stage || (job.status === "ready" ? "Готово" : job.status === "failed" ? "Ошибка" : "В очереди");
     const label = active(job) && Number.isFinite(job.progress) ? Math.round(job.progress) + "% · " + stage : stage;
     const status = row.querySelector(".history-status");
@@ -659,7 +843,7 @@ async function showPlayerLyrics(id) {
   try {
     const data = await getHistoryDetail(id);
     if (playerId !== id) return;
-    const lyrics = (data.payload?.lyrics ?? "").replace(/\[[^\]\n]*\]/g, "")
+    const lyrics = (data.lyrics ?? data.payload?.lyrics ?? "").replace(/\[[^\]\n]*\]/g, "")
       .replace(/[ \t]+/g, " ").replace(/ *\r?\n */g, "\n").replace(/\n{3,}/g, "\n\n").trim();
     content.textContent = lyrics || "Нет текста для отображения.";
   } catch {
@@ -824,7 +1008,6 @@ for (const dialog of document.querySelectorAll("dialog")) {
   });
 }
 
-const serviceNames = {app: "Панель в Docker", ace: "ACE-Step", openrouter: "OpenRouter"};
 const statusText = {green: "Доступен", yellow: "Проверяем связь", red: "Недоступен"};
 let panelFailures = 0;
 let lastPanelSuccess = null;
@@ -841,6 +1024,9 @@ function renderConnection() {
   app.status = worstStatus([services.app?.status || "green", browserStatus]);
   if (panelFailures) app.detail = "Браузер не получил состояние панели.";
   const values = {app, ace: services.ace, openrouter: services.openrouter};
+  const serviceNames = {app: "Панель в Docker", ace: engineName(state.engine), openrouter: "OpenRouter"};
+  const engineStatus = panelFailures ? "нет связи с панелью" : statusText[services.ace?.status || "yellow"].toLowerCase();
+  el("active-engine").textContent = serviceNames.ace + " · " + engineStatus;
   const colors = Object.values(values).map(service => service?.status || "yellow");
   const overall = worstStatus(colors);
   const summary = {green: "все доступны", yellow: "идёт проверка связи", red: "есть недоступные сервисы"};
@@ -1293,7 +1479,7 @@ async function prepareSelectedReference() {
 }
 el("reference-form").addEventListener("submit", async event => {
   event.preventDefault();
-  if (savingReference || !readBounds() || !referenceSource || el("apply-reference").disabled) return;
+  if (state.engine === "yue2" || savingReference || !readBounds() || !referenceSource || el("apply-reference").disabled) return;
   savingReference = true;
   const id = selectedDraft;
   const close = document.querySelector('[data-close="reference-dialog"]');

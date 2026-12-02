@@ -3,8 +3,8 @@ requires = ["setuptools>=69"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "ace-step-custom-ui"
-version = "1.7.0"
+name = "musicgen-custom-ui"
+version = "1.8.0"
 description = "A streamer's control panel for song requests"
 requires-python = ">=3.12"
 dependencies = [

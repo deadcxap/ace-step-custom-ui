@@ -1,5 +1,6 @@
 import asyncio
 import logging
+from contextlib import AsyncExitStack
 from dataclasses import dataclass
 from functools import reduce
 from pathlib import Path
@@ -23,6 +24,7 @@ from app.references import References
 from app.sources.manual import ManualRequest
 from app.storage import AccountConflict, SESSION_SECONDS, SessionExpired, StudioStorage
 from app.usage import add_usage, empty_usage
+from app.yue_score import edit_score, score_info
 
 templates = Jinja2Templates(directory=Path(__file__).parent / "templates", context_processors=[
     lambda request: {"branding": request.app.state.presentation.branding()},
@@ -53,8 +55,21 @@ class DraftEdit(BaseModel):
     reference_id: str | None = None
 
 
-class DraftApproval(DraftEdit):
+class ScoreSelection(BaseModel):
+    id: str = Field(max_length=64)
+    # The saved score can retain its original tempo; edit_score validates any new value.
+    tempo: int = Field(strict=True, gt=0)
+    meter: str | None = Field(default=None, max_length=32, pattern=r"^[1-9][0-9]*/[1-9][0-9]*$")
+    trim_intro_blocks: int = Field(default=0, strict=True, ge=0)
+
+
+class GenerationRequest(DraftEdit):
     brief: Brief
+    expected_engine: Literal["ace_step", "yue2"] | None = None
+
+
+class DraftApproval(GenerationRequest):
+    score: ScoreSelection | None = None
 
 
 class DraftAutosave(DraftEdit):
@@ -223,6 +238,7 @@ def attach_routes(app: FastAPI):
     @app.get("/api/state")
     async def current_state(studio: SignedInStudio):
         return {"drafts": studio.store.drafts(), "jobs": state.queue.state(studio.owner), "presets": studio.refs.presets(),
+                "engine": state.queue.engine_name,
                 "settings": studio.store.settings(), "model_error": state.model_error,
                 "health": state.health.snapshot()}
 
@@ -261,6 +277,12 @@ def attach_routes(app: FastAPI):
         if path is None:
             raise HTTPException(404, "Аудиореференс не найден. Выберите фрагмент заново.")
         return path
+
+    def check_yue_fields(payload):
+        if payload.brief.instrumental:
+            raise HTTPException(422, "Для генерации в YuE2 нужен вокальный черновик с текстом.")
+        if payload.reference_id is not None:
+            raise HTTPException(422, "YuE2 не принимает аудиореференсы. Снимите референс перед отправкой.")
 
     @app.post("/api/drafts", status_code=201)
     async def new_draft(studio: SignedInStudio, payload: ManualRequest):
@@ -316,6 +338,34 @@ def attach_routes(app: FastAPI):
             raise HTTPException(404, "Черновик уже закрыт.")
         return draft
 
+    @app.post("/api/drafts/{key}/score")
+    async def plan_score(studio: SignedInStudio, key: str, payload: GenerationRequest):
+        brief = payload.brief.model_dump()
+        async with draft_locks.setdefault(key, asyncio.Lock()), AsyncExitStack() as slot:
+            draft = draft_or_404(studio, key)
+            if studio.store.score_inputs(brief) != studio.store.score_inputs(draft["brief"]):
+                raise HTTPException(409, "Сохраните изменения перед подготовкой партитуры.")
+            async with state.runtime.lock:
+                if state.queue.engine_name != "yue2" or payload.expected_engine not in (None, "yue2"):
+                    raise HTTPException(409, "Подготовка партитуры доступна в YuE2.")
+                check_yue_fields(payload)
+                if draft["reference_id"]:
+                    raise HTTPException(409, "Уберите аудиореференс из черновика.")
+                if draft.get("score"):
+                    return draft["score"]
+                await state.runtime.require_engine(payload.expected_engine)
+                try:
+                    await slot.enter_async_context(state.queue.plan_slot())
+                except ValueError as exc:
+                    raise HTTPException(409, str(exc)) from exc
+                client = state.queue.engine_client
+            logger.info("Черновик %s: подготовка партитуры YuE2.", key)
+            abc = await client.plan(brief)
+            saved = studio.store.save_score(key, brief, abc, score_info(abc))
+            if saved is None:
+                raise HTTPException(409, "Черновик изменился во время подготовки партитуры.")
+            return saved
+
     @app.post("/api/drafts/{key}/approve")
     async def approve(studio: SignedInStudio, key: str, payload: DraftApproval):
         async with draft_locks.setdefault(key, asyncio.Lock()):
@@ -331,9 +381,32 @@ def attach_routes(app: FastAPI):
             latest = draft_or_404(studio, key)
             if latest["revision"] != draft["revision"]:
                 raise HTTPException(409, "Черновик изменился во время проверки. Откройте его снова.")
-            state.queue.enqueue(key, draft["request"], approved,
-                                selected_reference(studio, payload.reference_id), usage=latest["usage"], owner=studio.owner)
-            studio.store.remove_draft(key)
+            async with state.runtime.lock:
+                await state.runtime.require_engine(payload.expected_engine)
+                latest = draft_or_404(studio, key)
+                if latest["revision"] != draft["revision"]:
+                    raise HTTPException(409, "Черновик изменился. Проверьте его и подтвердите ещё раз.")
+                abc = None
+                selection = {}
+                if state.queue.engine_name == "yue2":
+                    check_yue_fields(payload)
+                if payload.score:
+                    if state.queue.engine_name != "yue2":
+                        raise HTTPException(409, "Выбранный генератор не принимает партитуры YuE2.")
+                    original = studio.store.score_for_render(key, payload.score.id, approved)
+                    if original is None:
+                        raise HTTPException(409, "Партитура устарела. Подготовьте её для текущего черновика.")
+                    trim = payload.score.trim_intro_blocks
+                    abc = edit_score(original["abc"], bpm=payload.score.tempo, meter=payload.score.meter,
+                                     trim_intro_blocks=trim)
+                    selection = {"trim_intro_blocks": trim,
+                                 "trimmed_bars": sum(original["info"]["bars_per_intro_block"][:trim])}
+                reference = selected_reference(studio, payload.reference_id)
+                if reference is not None and (name := studio.refs.preset_name(payload.reference_id)):
+                    selection["reference_name"] = name
+                state.queue.enqueue(key, draft["request"], approved, reference, usage=latest["usage"],
+                                    owner=studio.owner, abc=abc, selection=selection)
+                studio.store.remove_draft(key)
             return {"ok": True, "id": key}
 
     @app.delete("/api/drafts/{key}")
@@ -387,7 +460,15 @@ def attach_routes(app: FastAPI):
         path = state.queue.media(key, studio.owner)
         if path is None:
             raise HTTPException(404, "Трек не найден.")
-        return TrackResponse(path, media_type="audio/mpeg", filename=f"song-{key}.mp3" if download else None)
+        media_type = "audio/flac" if path.suffix == ".flac" else "audio/mpeg"
+        return TrackResponse(path, media_type=media_type, filename=f"song-{key}{path.suffix}" if download else None)
+
+    @app.get("/api/history/{key}/score")
+    async def download_score(studio: SignedInStudio, key: str):
+        path = state.queue.score(key, studio.owner)
+        if path is None:
+            raise HTTPException(404, "Партитура не найдена.")
+        return TrackResponse(path, media_type="text/plain", filename=f"song-{key}.abc")
 
     @app.put("/api/settings")
     async def save_settings(studio: SignedInStudio, payload: PlaybackSettings):

@@ -8,6 +8,7 @@
   };
   const changes = new Map();
   let settings;
+  let engineState;
   let styles;
   let selectedUser;
   let accountBusy = false;
@@ -81,6 +82,7 @@
       el(button.getAttribute("aria-controls")).hidden = !selected;
     }
     history.replaceState(history.state, "", "#" + tab.id.slice(4));
+    if (settings && tab.id === "tab-connections") refreshEngine();
   }
   for (const [index, tab] of tabs.entries()) {
     tab.addEventListener("click", () => selectTab(tab));
@@ -329,7 +331,44 @@
   function renderSettings() {
     for (const button of document.querySelectorAll("[data-reset]")) renderField(button.dataset.reset);
     updateSaveBar();
+    if (engineState) showEngine(engineState);
+    refreshEngine();
   }
+
+  function showEngine(engine) {
+    engineState = engine;
+    const name = engine.name === "yue2" ? "YuE2" : "ACE-Step";
+    const text = name + " · " + engine.health.detail;
+    if (el("engine-status").textContent !== text) el("engine-status").textContent = text;
+    el("engine-status").dataset.health = engine.health.status;
+    el("yue-license").hidden = engine.name !== "yue2" && el("MUSIC_ENGINE").value !== "yue2";
+    const locked = Boolean(engine.required_engine && engine.required_engine === engine.name);
+    el("MUSIC_ENGINE").disabled = locked;
+    document.querySelector('[data-reset="MUSIC_ENGINE"]').disabled = locked;
+    notice("engine-busy", locked ? "Смена генератора станет доступна, когда очередь освободится." :
+      engine.required_engine ? "Для сохранённой очереди восстановите прежний генератор и адрес." : "");
+    el("resume-engine").hidden = !engine.uncertain;
+  }
+  el("MUSIC_ENGINE").addEventListener("input", () => {
+    el("yue-license").hidden = engineState?.name !== "yue2" && el("MUSIC_ENGINE").value !== "yue2";
+  });
+  let readingEngine = false;
+  async function refreshEngine() {
+    if (!settings || readingEngine || document.hidden || el("section-connections").hidden) return;
+    readingEngine = true;
+    try { showEngine(await api("/api/admin/engine")); }
+    catch (error) { el("engine-status").textContent = error.message; el("engine-status").dataset.health = "red"; }
+    finally { readingEngine = false; }
+  }
+  setInterval(refreshEngine, 5000);
+  el("resume-engine").addEventListener("click", async () => {
+    const token = engineState?.uncertain;
+    if (!token || !await confirmAction("Возобновить очередь?",
+      "Убедитесь, что YuE2 закончил работу или был перезапущен. Прерванная операция завершится ошибкой, очередь продолжит работу.",
+      "Генератор свободен")) return;
+    try { showEngine(await api("/api/admin/engine/resume", "POST", {token})); }
+    catch (error) { notice("admin-error", error.message); }
+  });
   el("discard-settings").addEventListener("click", async () => {
     if (!await confirmAction("Отменить изменения?", "Будут восстановлены последние сохранённые настройки.", "Отменить изменения")) return;
     changes.clear();
