@@ -43,7 +43,7 @@ def create_app(settings: Settings | None = None, *, transport=None, poll_interva
                 state.presentation = Presentation(state.store)
                 state.refs = References(config.data_dir)
                 state.queue = Queue(config.data_dir, None, poll_interval=poll_interval, deadline=deadline,
-                                    account_exists=state.store.account_exists)
+                                    account_exists=state.store.account_exists, download_http=http)
                 state.runtime = RuntimeSettings(state, config, http)
                 state.ensure_model = state.runtime.ensure_model
                 state.reviews = DraftReviews(state)

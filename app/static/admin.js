@@ -337,11 +337,11 @@
 
   function showEngine(engine) {
     engineState = engine;
-    const name = engine.name === "yue2" ? "YuE2" : "ACE-Step";
+    const name = [...el("MUSIC_ENGINE").options].find(option => option.value === engine.name)?.textContent || engine.name;
     const text = name + " · " + engine.health.detail;
     if (el("engine-status").textContent !== text) el("engine-status").textContent = text;
     el("engine-status").dataset.health = engine.health.status;
-    el("yue-license").hidden = engine.name !== "yue2" && el("MUSIC_ENGINE").value !== "yue2";
+    updateEngineHints();
     const locked = Boolean(engine.required_engine && engine.required_engine === engine.name);
     el("MUSIC_ENGINE").disabled = locked;
     document.querySelector('[data-reset="MUSIC_ENGINE"]').disabled = locked;
@@ -349,9 +349,12 @@
       engine.required_engine ? "Для сохранённой очереди восстановите прежний генератор и адрес." : "");
     el("resume-engine").hidden = !engine.uncertain;
   }
-  el("MUSIC_ENGINE").addEventListener("input", () => {
-    el("yue-license").hidden = engineState?.name !== "yue2" && el("MUSIC_ENGINE").value !== "yue2";
-  });
+  function updateEngineHints() {
+    const selected = el("MUSIC_ENGINE").value;
+    el("yue-license").hidden = engineState?.name !== "yue2" && selected !== "yue2";
+    el("runware-config").hidden = engineState?.name !== "runware" && selected !== "runware";
+  }
+  el("MUSIC_ENGINE").addEventListener("input", updateEngineHints);
   let readingEngine = false;
   async function refreshEngine() {
     if (!settings || readingEngine || document.hidden || el("section-connections").hidden) return;

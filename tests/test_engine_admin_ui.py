@@ -40,6 +40,22 @@ def upstream():
     return InterruptedGenerator()
 
 
+async def test_select_cloud_generator_without_credentials(studio):
+    await studio.goto("/admin#connections")
+    selector = studio.get_by_label("Активный генератор", exact=True)
+    await selector.select_option("runware")
+    await pw.expect(studio.locator("#runware-config")).to_be_visible()
+    await studio.get_by_role("button", name="Сохранить настройки").click()
+    await pw.expect(studio.locator("#engine-status")).to_contain_text("RUNWARE_API_KEY")
+    await pw.expect(studio.locator("#engine-status")).to_have_attribute("data-health", "red")
+    await studio.reload()
+    await pw.expect(selector).to_have_value("runware")
+    await pw.expect(studio.locator("#engine-status")).to_contain_text("ACE-Step (Runware, облако)")
+    for key in ["RUNWARE_API_KEY", "RUNWARE_API_URL", "RUNWARE_MODEL"]:
+        response = await studio.request.patch("/api/admin/settings", data={"changes": {key: "override"}})
+        assert response.status == 422
+
+
 async def test_switch_engine_and_resume_another_studios_interrupted_job(studio, upstream):
     panel_url = studio.url
     await studio.goto("/admin#connections")

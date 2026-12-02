@@ -86,10 +86,11 @@
               <div class="panel stack">
                 <h2>Генератор музыки</h2>
                 <div class="settings-grid">
-                  {{ setting('MUSIC_ENGINE', 'Активный генератор', choices=[('ace_step','ACE-Step'),('yue2','YuE2')]) }}
+                  {{ setting('MUSIC_ENGINE', 'Активный генератор', choices=[('ace_step','ACE-Step'),('yue2','YuE2'),('runware','ACE-Step (Runware, облако)')]) }}
                   <p id="engine-status" class="hint" role="status"></p>
                 </div>
                 <p id="engine-busy" class="hint" hidden></p>
+                <p id="runware-config" class="hint" hidden>Облачные генерации оплачиваются с баланса Runware. Ключ RUNWARE_API_KEY, адрес RUNWARE_API_URL и модель RUNWARE_MODEL задаются в окружении контейнера.</p>
                 <p id="yue-license" class="notice" hidden>Веса YuE2 распространяются по лицензии CC BY-NC 4.0, только для некоммерческого использования.</p>
                 <button class="text-btn" type="button" id="resume-engine" hidden>Возобновить очередь после проверки YuE2</button>
               </div>

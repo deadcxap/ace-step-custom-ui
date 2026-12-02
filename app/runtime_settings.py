@@ -17,6 +17,7 @@ from fastapi import HTTPException
 from uvicorn.middleware.proxy_headers import ProxyHeadersMiddleware
 
 from app.clients.ace_step import AceStep
+from app.clients.runware import MISSING_KEY as RUNWARE_UNSET, Runware
 from app.clients.yue2 import Yue2
 from app.clients.openrouter import BASE_URL, OpenRouter, OpenRouterError
 from app.health import check_endpoint
@@ -39,6 +40,8 @@ DEFAULTS = {"MUSIC_ENGINE": "ace_step", "YUE_GUIDANCE_SCALE": "1", "YUE_NUM_INFE
             "UVICORN_LOG_LEVEL": "info"}
 ACE_KEYS = {"ACE_API_URL", "ACE_API_KEY"}
 YUE_KEYS = {"YUE_API_URL", "YUE_GUIDANCE_SCALE", "YUE_NUM_INFERENCE_STEPS"}
+ENGINE_CONNECTION_KEYS = {"ace_step": ACE_KEYS, "yue2": {"YUE_API_URL"}, "runware": set()}
+ENGINE_NAMES = {"ace_step": "ACE-Step", "yue2": "YuE2", "runware": "ACE-Step (Runware, облако)"}
 ROUTER_KEYS = {"OPENROUTER_API_KEY", "OPENROUTER_MODEL", "OPENROUTER_REASONING_EFFORT"}
 REVIEW_FIELDS = {"OPENROUTER_REVIEW_MODEL", "OPENROUTER_REVIEW_REASONING_EFFORT"}
 LEVELS = {"trace": 5, "debug": logging.DEBUG, "info": logging.INFO, "warning": logging.WARNING,
@@ -51,10 +54,10 @@ def _validate(key, value):
     if not isinstance(value, str) or not value.strip() or len(value) > 4096:
         raise ValueError(f"Проверьте значение {key}.")
     value = value.strip()
-    if key in SECRETS:
+    if key in SECRETS or key == "RUNWARE_API_KEY":
         if not value.isascii() or any(not 33 <= ord(c) <= 126 for c in value):
             raise ValueError(f"Проверьте формат ключа {key}.")
-    elif key in {"ACE_API_URL", "YUE_API_URL"}:
+    elif key in {"ACE_API_URL", "YUE_API_URL", "RUNWARE_API_URL"}:
         try:
             url = urlsplit(value)
             if (url.scheme not in {"https", "http"} or not url.hostname or url.username is not None
@@ -65,9 +68,11 @@ def _validate(key, value):
                 raise ValueError
         except (ValueError, httpx.InvalidURL):
             raise ValueError("Укажите HTTP(S)-адрес генератора без логина, пароля и параметров.") from None
+        if key == "RUNWARE_API_URL" and url.scheme != "https":
+            raise ValueError("Для RUNWARE_API_URL укажите HTTPS-адрес.")
         value = value.rstrip("/")
-    elif key == "MUSIC_ENGINE" and value not in {"ace_step", "yue2"}:
-        raise ValueError("Выберите ACE-Step или YuE2.")
+    elif key == "MUSIC_ENGINE" and value not in ENGINE_NAMES:
+        raise ValueError("Выберите ACE-Step, YuE2 или Runware.")
     elif key == "YUE_NUM_INFERENCE_STEPS":
         if not value.isascii() or not value.isdecimal() or not 1 <= int(value) <= 2**31 - 1:
             raise ValueError("Число шагов YuE2 должно быть положительным целым.")
@@ -101,6 +106,18 @@ class RuntimeSettings:
     def __init__(self, state, config, http):
         self.state = state
         self.http = http
+        # The cloud endpoint and its bearer key belong to the same deployment.
+        # Neither can be changed through the web panel.
+        self.runware_client = None
+        self.runware_issue = RUNWARE_UNSET
+        if config.runware_key.strip():
+            try:
+                url = _validate("RUNWARE_API_URL", config.runware_url)
+                key = _validate("RUNWARE_API_KEY", config.runware_key)
+                model = _validate("RUNWARE_MODEL", config.runware_model)
+                self.runware_client = Runware(http, url, key, model)
+            except ValueError as exc:
+                self.runware_issue = str(exc)
         self.lock = asyncio.Lock()
         self.review_lock = asyncio.Lock()
         self.key_path = Path(config.data_dir) / ".private" / "settings.key"
@@ -164,6 +181,8 @@ class RuntimeSettings:
         return result
 
     def _engine_client(self, values):
+        if values["MUSIC_ENGINE"] == "runware":
+            return self.runware_client
         if values["MUSIC_ENGINE"] == "yue2":
             if values["YUE_API_URL"]:
                 return Yue2(self.http, values["YUE_API_URL"], guidance=float(values["YUE_GUIDANCE_SCALE"]),
@@ -186,6 +205,8 @@ class RuntimeSettings:
         if expected and name != expected:
             raise HTTPException(409, "Генератор изменился. Проверьте черновик и подтвердите ещё раз.")
         if not await self.state.health.generation_available():
+            if name == "runware":
+                raise HTTPException(503, self.runware_issue)
             label = self.state.health.names["ace"]
             raise HTTPException(503, f"{label} недоступен. Черновик сохранён.")
 
@@ -204,7 +225,7 @@ class RuntimeSettings:
             changed = {key for key in FIELDS if self.values[key] != values[key]}
             if "UVICORN_LOG_LEVEL" in patch:
                 changed.add("UVICORN_LOG_LEVEL")
-            connection_keys = {"YUE_API_URL"} if values["MUSIC_ENGINE"] == "yue2" else ACE_KEYS
+            connection_keys = ENGINE_CONNECTION_KEYS[values["MUSIC_ENGINE"]]
             if "MUSIC_ENGINE" in changed or changed & connection_keys:
                 self._check_engine_change(values)
             with self.state.store.connect() as db:
@@ -226,21 +247,23 @@ class RuntimeSettings:
         values = self.values
         health = self.state.health
         engine = values["MUSIC_ENGINE"]
-        if "MUSIC_ENGINE" in changed or changed & (YUE_KEYS if engine == "yue2" else ACE_KEYS):
+        connection_changed = "MUSIC_ENGINE" in changed or bool(changed & ENGINE_CONNECTION_KEYS[engine])
+        if connection_changed or (engine == "yue2" and changed & YUE_KEYS):
             self.state.queue.configure_engine(engine, self._engine_client(values))
             self.state.queue.can_submit = health.can_submit
-        if "MUSIC_ENGINE" in changed or changed & ({"YUE_API_URL"} if engine == "yue2" else ACE_KEYS):
+        if connection_changed:
             client = self.state.queue.engine_client
-            health.names["ace"] = "YuE2" if engine == "yue2" else "ACE-Step"
+            health.names["ace"] = ENGINE_NAMES[engine]
             logging.getLogger("uvicorn.error.panel").info("Активный генератор: %s", health.names["ace"])
-            probe = None
-            if client:
-                if engine == "yue2":
-                    probe = client.health
-                else:
-                    url, key = values["ACE_API_URL"], values["ACE_API_KEY"]
-                    probe = lambda: check_endpoint(self.http, url + "/v1/stats", key, "ace")
-            health.configure("ace", probe, "Укажите адрес YuE2 в глобальных настройках." if engine == "yue2" else ACE_UNSET)
+            if engine == "runware":
+                detail = "Ключ задан" if client else self.runware_issue
+                health.configure("ace", None, detail, ready_without_probe=client is not None)
+            elif engine == "yue2":
+                health.configure("ace", client.health if client else None, "Укажите адрес YuE2 в глобальных настройках.")
+            else:
+                url, key = values["ACE_API_URL"], values["ACE_API_KEY"]
+                probe = (lambda: check_endpoint(self.http, url + "/v1/stats", key, "ace")) if client else None
+                health.configure("ace", probe, ACE_UNSET)
         if changed & ROUTER_KEYS:
             self.state.llm = None
             probe = None
