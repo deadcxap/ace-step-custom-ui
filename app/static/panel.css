@@ -43,6 +43,8 @@ h1 { font-size: clamp(2.15rem,4vw,3.75rem); line-height: 1; letter-spacing: -.06
 h2 { font-size: clamp(1.16rem,2vw,1.48rem); line-height: 1.2; font-weight: 675; letter-spacing: -.035em; }
 .health-button { display: grid; place-items: center; width: 44px; height: 44px; margin-inline-start: auto; padding: 0; border: 0; border-radius: 50%; background: transparent; }
 .health-button:hover { background: var(--panel); }
+#active-engine { margin-inline-start: auto; text-align: end; }
+#active-engine + .health-button { margin-inline-start: 0; }
 [data-health="green"] { --signal: #8fdfa4; }
 [data-health="yellow"] { --signal: #f3c96b; }
 [data-health="red"] { --signal: #ff9184; }
@@ -80,6 +82,10 @@ h2 { font-size: clamp(1.16rem,2vw,1.48rem); line-height: 1.2; font-weight: 675; 
 .hint,.empty,.meta { color: var(--muted); font-size: .82rem; line-height: 1.5; }
 .empty { padding: .5rem 0; }
 .brief-params { display: grid; grid-template-columns: repeat(3,minmax(0,1fr)) minmax(0,1.5fr); gap: .65rem; }
+.score-editor { border-top: 1px solid var(--line); padding-top: .8rem; }
+.score-params { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(100%,10rem),1fr)); gap: .65rem; }
+#prepare-score { justify-self: start; }
+.submitted-score pre { max-height: 16rem; overflow: auto; }
 .style-picker { display: flex; flex-wrap: wrap; align-items: stretch; gap: .65rem; }
 .style-picker label { flex: 1 1 10rem; min-width: 0; grid-template-rows: auto 1fr; }
 .style-picker button { min-height: 2.7rem; align-self: end; }

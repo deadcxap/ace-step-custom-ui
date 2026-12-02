@@ -114,6 +114,7 @@ let saveTimer = null;
 let draftWrite = Promise.resolve();
 let lyricEdits = null;
 let draftBusy = false;
+let preparingScore = false;
 let creating = false;
 let refreshing = 0;
 let stateVersion = 0;
@@ -134,7 +135,9 @@ const lyricReview = createLyricReview(
 const historyPath = (id) => "/api/history/" + encoded(id);
 const audioPath = (id) => "/api/audio/" + encoded(id);
 const refPath = (id) => "/api/references/" + encoded(id) + "/audio";
-const active = (job) => ["queued", "running"].includes(job.status) || (job.status === "timed_out" && !job.deletable);
+const active = (job) => ["queued", "running", "uncertain"].includes(job.status) || (job.status === "timed_out" && !job.deletable);
+const engineName = engine => engine === "yue2" ? "YuE2" : "ACE-Step";
+const scoreEditor = createYueScoreEditor(renderEngineControls);
 function fillSelect(select, options, value) {
   if (select.options.length !== options.length || options.some(([id, name], i) =>
     select.options[i].value !== id || select.options[i].text !== name)) {
@@ -152,6 +155,7 @@ function renderDraftList() {
   fillSelect(el("draft-picker"), drafts.map(draft => [draft.id, draft.request]), selectedDraft);
   lyricReview.observe(drafts.find(item => item.id === selectedDraft));
   renderRefLabel();
+  renderEngineControls();
 }
 function renderRefLabel() {
   const preset = state.presets.find(item => item.id === referenceId);
@@ -161,9 +165,33 @@ function renderRefLabel() {
   el("ref-label").hidden = !preset?.name;
   el("remove-reference").hidden = !referenceId;
   const draft = state.drafts.find(item => item.id === selectedDraft);
-  el("missing-reference").hidden = !draft?.missing_reference || Boolean(referenceId);
+  el("missing-reference").hidden = state.engine === "yue2" || !draft?.missing_reference || Boolean(referenceId);
 }
 const briefFields = ["style", "bpm", "time", "duration", "lyrics", "language"];
+function renderEngineControls() {
+  if (!selectedDraft) return;
+  const yue = state.engine === "yue2";
+  const brief = draftPayload().brief;
+  for (const id of ["meter-field", "duration-field", "duration-hint"]) el(id).hidden = yue;
+  el("brief-time").disabled = yue;
+  el("brief-duration").disabled = yue;
+  el("language-field").hidden = brief.instrumental || yue;
+  el("brief-language").disabled = brief.instrumental || yue;
+  el("yue-hint").hidden = !yue;
+  el("brief-instrumental").disabled = yue && !brief.instrumental;
+  el("open-reference").disabled = yue;
+  const health = state.health?.services?.ace;
+  let issue = "";
+  if (health?.status === "red") issue = engineName(state.engine) + " недоступен. Черновик можно редактировать.";
+  else if (health?.failures > 0) issue = "Проверяем связь с " + engineName(state.engine) + ". Черновик можно редактировать.";
+  else if (yue && brief.instrumental) issue = "Для YuE2 снимите отметку «Инструментал» и добавьте текст песни.";
+  else if (yue && referenceId) issue = "Чтобы отправить песню в YuE2, уберите прикреплённый аудиореференс.";
+  const draft = state.drafts.find(item => item.id === selectedDraft);
+  scoreEditor.sync(draft, brief);
+  const scoreIssue = scoreEditor.render(yue, issue, preparingScore);
+  message("generation-blocker", issue || scoreIssue);
+  el("approve-access").disabled = Boolean(issue || scoreIssue || preparingScore);
+}
 function showDraftMode() {
   const instrumental = el("brief-instrumental").checked;
   el("lyrics-field").hidden = instrumental;
@@ -208,6 +236,7 @@ function displayDraft(draft) {
   selectedDraft = draft?.id || null;
   lyricEdits = null;
   cache("studio.selected", selectedDraft);
+  scoreEditor.open(draft);
   el("draft-panel").hidden = !draft;
   el("save-status").textContent = "";
   if (!draft) {
@@ -226,6 +255,7 @@ function displayDraft(draft) {
   referenceId = local ? local.reference_id : draft.reference_id;
   el("draft-request").textContent = draft.request;
   renderRefLabel();
+  renderEngineControls();
   if (local) markChanged();
 }
 function draftPayload() {
@@ -242,6 +272,7 @@ function draftPayload() {
 }
 function markChanged() {
   if (!selectedDraft) return;
+  renderEngineControls();
   cache("studio.edit." + selectedDraft, draftPayload());
   cacheLyricEdits(lyricEdits);
   el("save-status").textContent = "Есть изменения";
@@ -254,7 +285,7 @@ function persistDraft(nextReferenceId) {
   const attaching = nextReferenceId !== undefined;
   if (!id || !attaching && !readCache("studio.edit." + id) && el("save-status").textContent !== "Есть изменения") return draftWrite;
   // Words can be left blank while editing. Approval validates the whole form.
-  const valid = Array.from(el("brief-form").elements).every(field =>
+  const valid = briefFields.map(key => el("brief-" + key)).every(field =>
     !field.willValidate || field.validity.valid || (field.id === "brief-lyrics" && field.validity.valueMissing));
   const local = draftPayload();
   const signature = JSON.stringify(local);
@@ -305,7 +336,7 @@ function persistDraft(nextReferenceId) {
     else if (attaching && latest) cache("studio.edit." + id, {...latest, reference_id: nextReferenceId});
     if (selectedDraft !== id) return;
     if (valid && !journal.pending.length && JSON.stringify(draftPayload()) === signature) el("save-status").textContent = "Сохранено";
-    if (attaching) { referenceId = nextReferenceId; renderRefLabel(); }
+    if (attaching) { referenceId = nextReferenceId; renderRefLabel(); renderEngineControls(); }
   });
   draftWrite = task.catch(() => {});
   return task;
@@ -345,6 +376,33 @@ function setDraftBusy(busy) {
   el("regen-draft").disabled = busy;
   updateCreateButtons();
 }
+el("prepare-score").addEventListener("click", async () => {
+  if (!selectedDraft || draftBusy || state.engine !== "yue2") return;
+  const id = selectedDraft;
+  const payload = draftPayload();
+  if (!payload.brief.lyrics.trim() || !payload.brief.style.trim() || !el("brief-bpm").validity.valid) {
+    message("error", "Для подготовки партитуры заполните текст, стиль и темп.");
+    return;
+  }
+  const save = persistDraft();
+  preparingScore = true;
+  setDraftBusy(true);
+  renderEngineControls();
+  message("error");
+  try {
+    await save;
+    const score = await api(draftPath(id) + "/score", "POST", {...payload, expected_engine: "yue2"});
+    stateVersion++;
+    const draft = state.drafts.find(item => item.id === id);
+    if (draft) draft.score = score;
+  } catch (error) {
+    report(error);
+  } finally {
+    preparingScore = false;
+    setDraftBusy(false);
+    renderEngineControls();
+  }
+});
 el("request").value = readCache("studio.request") || "";
 if (el("request").value) el("request").dispatchEvent(new Event("input"));
 el("request").addEventListener("input", () => cache("studio.request", el("request").value));
@@ -392,12 +450,17 @@ async function createVariant(id) {
 }
 async function changeDraft(operation) {
   if (!selectedDraft || draftBusy) return;
-  if (operation === "approve" && el("approve-draft").disabled) return;
+  if (operation === "approve" && el("approve-draft").matches(":disabled")) return;
   const id = selectedDraft;
   if (operation === "regenerate" && !await confirmAction("Пересоздать черновик?", "Текст песни и музыкальные параметры будут заменены новым вариантом.", "Пересоздать")) return;
   if (operation === "discard" && !await confirmAction("Отбросить черновик?", state.drafts.find(draft => draft.id === id)?.request || "Черновик будет удалён.", "Отбросить")) return;
   if (id !== selectedDraft) return;
   const payload = draftPayload();
+  if (operation === "approve") {
+    payload.expected_engine = state.engine || "ace_step";
+    const score = payload.expected_engine === "yue2" && scoreEditor.selection();
+    if (score) payload.score = score;
+  }
   clearTimeout(saveTimer);
   const pendingSave = operation === "regenerate" ? persistDraft() : draftWrite;
   setDraftBusy(true);
@@ -412,6 +475,7 @@ async function changeDraft(operation) {
     stateVersion++;
     cache("studio.edit." + id, null);
     cache("studio.lyricEdits." + id, null);
+    cache("studio.score." + id, null);
     cache("studio.language." + id, null);
     state.drafts = state.drafts.filter(item => item.id !== id);
     if (replacement) state.drafts.unshift(replacement);
@@ -441,6 +505,10 @@ function renderJobs() {
       row.append(action("Снять из очереди", "text-btn", async () => {
         await api("/api/queue/" + encoded(job.id), "DELETE"); await refresh();
       }));
+    } else if (job.engine === "yue2") {
+      row.append(dom("p", "meta", job.stage || "YuE2 генерирует трек"));
+      if (Number.isFinite(job.elapsed_seconds)) row.append(dom("p", "meta", "Прошло " + songTime(job.elapsed_seconds)));
+      if (job.error && job.error !== job.stage) row.append(dom("p", "danger", job.error));
     } else {
       const pct = typeof job.progress === "number" ? Math.round(job.progress) : null;
       const stage = job.stage || "Ожидаем ответ генератора";
@@ -492,7 +560,7 @@ function historyMetrics(job) {
 function getHistoryDetail(id) {
   if (!historyDetails.has(id)) {
     const request = api(historyPath(id)).catch(error => {
-      historyDetails.delete(id);
+      if (historyDetails.get(id) === request) historyDetails.delete(id);
       throw error;
     });
     historyDetails.set(id, request);
@@ -504,31 +572,51 @@ const parameterLabels = {
   bpm: "Темп", time_signature: "Размер", vocal_language: "Язык вокала", audio_duration: "Длина, с",
   thinking: "Обдумывание", use_cot_caption: "Переработка описания", use_cot_language: "Определение языка",
   batch_size: "Число треков", audio_format: "Формат",
+  model: "Модель", seed: "Seed", cot: "Планирование", guidance_scale: "Сила управления",
+  num_inference_steps: "Шаги",
 };
 
 async function showHistoryDetail(job, content) {
   content.textContent = "Загрузка…";
+  const request = getHistoryDetail(job.id);
   try {
-    const data = await getHistoryDetail(job.id);
-    if (!content.isConnected) return;
+    const data = await request;
+    if (!content.isConnected || historyDetails.get(job.id) !== request) return;
     const fields = data.payload;
-    if (!fields) { content.textContent = "Параметры ACE-Step для этой записи недоступны."; return; }
+    const engine = data.engine || job.engine || "ace_step";
+    const name = engineName(engine);
+    if (!fields) { content.textContent = "Параметры " + name + " для этой записи недоступны."; return; }
+    const yue = engine === "yue2";
+    const options = yue ? (fields.request?.options || {}) : fields;
+    const paramsSent = yue ? {model: fields.model, seed: fields.request?.seed, ...options} : fields;
     const params = dom("dl", "ace-params");
     if (data.instrumental) params.append(dom("dt", "", "Режим"), dom("dd", "", "Инструментал"));
-    for (const [key, value] of Object.entries(fields)) {
-      if (key === "prompt" || key === "lyrics") continue;
+    for (const [key, value] of Object.entries(paramsSent)) {
+      if (["style", "prompt", "lyrics", "abc"].includes(key) || value == null) continue;
       params.append(dom("dt", "", parameterLabels[key] ? parameterLabels[key] + " (" + key + ")" : key),
                     dom("dd", "", JSON.stringify(value)));
     }
-    params.append(dom("dt", "", "Аудиореференс"), dom("dd", "", data.has_reference ? "Приложен" : "Нет"));
-    content.replaceChildren(dom("h3", "", "Стиль и звучание"), dom("p", "song-text", fields.prompt), params,
-                            dom("h3", "", "Текст для ACE-Step"), dom("div", "song-text", fields.lyrics));
+    if (!yue) params.append(dom("dt", "", "Аудиореференс"), dom("dd", "", data.has_reference ? "Приложен" : "Нет"));
+    content.replaceChildren(dom("h3", "", "Стиль и звучание"), dom("p", "song-text", yue ? options.style : fields.prompt), params,
+                            dom("h3", "", "Текст для " + name), dom("div", "song-text", data.lyrics ?? fields.lyrics));
+    if (options.abc) {
+      const submitted = dom("details", "submitted-score");
+      submitted.append(dom("summary", "", "Отправленная партитура ABC"), dom("pre", "song-text", options.abc));
+      content.append(submitted);
+    }
+    if (data.has_score) {
+      const link = dom("a", "button-link", "Скачать партитуру ABC");
+      link.href = historyPath(job.id) + "/score";
+      link.download = "song-" + job.id + ".abc";
+      content.append(link);
+    }
     if (data.duration_seconds != null) {
       const current = state.jobs.find(item => item.id === job.id);
       if (current) content.closest(".history-row").querySelector(".history-metrics").textContent =
         historyMetrics({...current, duration_seconds: data.duration_seconds});
     }
   } catch {
+    if (!content.isConnected || (historyDetails.has(job.id) && historyDetails.get(job.id) !== request)) return;
     content.replaceChildren(dom("p", "meta", "Не удалось загрузить параметры."),
                             action("Повторить", "text-btn", () => showHistoryDetail(job, content)));
   }
@@ -553,7 +641,7 @@ function createHistoryRow(job) {
   const info = dom("div");
   const date = new Date(job.created_at * 1000).toLocaleString("ru", {day:"2-digit",month:"2-digit",year:"numeric",hour:"2-digit",minute:"2-digit"});
   const metrics = dom("p", "meta history-metrics");
-  metrics.title = "Время генерации считается от отправки в ACE-Step до сохранения MP3 или ошибки.";
+  metrics.title = "Время генерации считается от отправки в генератор до сохранения трека или ошибки.";
   const status = dom("p", "meta", date + " · ");
   status.append(dom("span", "history-status"));
   info.append(dom("div", "item-title", job.request), status, dom("p", "danger history-error"), metrics);
@@ -569,7 +657,7 @@ function createHistoryRow(job) {
                  labelHistoryIcon(variant, "repeat", "Ещё вариант"), labelHistoryIcon(remove, "delete", "Удалить"));
   const details = dom("details", "history-details");
   const content = dom("div", "history-content");
-  details.append(dom("summary", "", "Параметры ACE-Step"), content);
+  details.append(dom("summary", "", "Параметры " + engineName(job.engine)), content);
   details.addEventListener("toggle", () => { if (details.open) showHistoryDetail(job, content); });
   row.append(info, actions, details);
   return row;
@@ -587,6 +675,11 @@ function renderHistory(history) {
   }
   history.forEach((job, index) => {
     const row = rows.get(job.id) || createHistoryRow(job);
+    if (job.engine === "yue2" && row.dataset.status && row.dataset.status !== job.status && job.status === "ready") {
+      historyDetails.delete(job.id);
+      if (row.querySelector("details").open) showHistoryDetail(job, row.querySelector(".history-content"));
+    }
+    row.dataset.status = job.status;
     const stage = job.stage || (job.status === "ready" ? "Готово" : job.status === "failed" ? "Ошибка" : "В очереди");
     const label = active(job) && Number.isFinite(job.progress) ? Math.round(job.progress) + "% · " + stage : stage;
     const status = row.querySelector(".history-status");
@@ -659,7 +752,7 @@ async function showPlayerLyrics(id) {
   try {
     const data = await getHistoryDetail(id);
     if (playerId !== id) return;
-    const lyrics = (data.payload?.lyrics ?? "").replace(/\[[^\]\n]*\]/g, "")
+    const lyrics = (data.lyrics ?? data.payload?.lyrics ?? "").replace(/\[[^\]\n]*\]/g, "")
       .replace(/[ \t]+/g, " ").replace(/ *\r?\n */g, "\n").replace(/\n{3,}/g, "\n\n").trim();
     content.textContent = lyrics || "Нет текста для отображения.";
   } catch {
@@ -824,7 +917,6 @@ for (const dialog of document.querySelectorAll("dialog")) {
   });
 }
 
-const serviceNames = {app: "Панель в Docker", ace: "ACE-Step", openrouter: "OpenRouter"};
 const statusText = {green: "Доступен", yellow: "Проверяем связь", red: "Недоступен"};
 let panelFailures = 0;
 let lastPanelSuccess = null;
@@ -841,6 +933,9 @@ function renderConnection() {
   app.status = worstStatus([services.app?.status || "green", browserStatus]);
   if (panelFailures) app.detail = "Браузер не получил состояние панели.";
   const values = {app, ace: services.ace, openrouter: services.openrouter};
+  const serviceNames = {app: "Панель в Docker", ace: engineName(state.engine), openrouter: "OpenRouter"};
+  const engineStatus = panelFailures ? "нет связи с панелью" : statusText[services.ace?.status || "yellow"].toLowerCase();
+  el("active-engine").textContent = serviceNames.ace + " · " + engineStatus;
   const colors = Object.values(values).map(service => service?.status || "yellow");
   const overall = worstStatus(colors);
   const summary = {green: "все доступны", yellow: "идёт проверка связи", red: "есть недоступные сервисы"};

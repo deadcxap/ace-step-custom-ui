@@ -7,7 +7,7 @@
   <link rel="stylesheet" href="/static/lyric-review.css">
   <script defer src="/static/form-validation.js"></script>
   <script id="song-catalog" type="application/json">{{ song_catalog | tojson }}</script>
-  <script defer src="/static/song-helpers.js"></script><script defer src="/static/lyric-review.js"></script><script defer src="/static/panel.js"></script>
+  <script defer src="/static/song-helpers.js"></script><script defer src="/static/lyric-review.js"></script><script defer src="/static/yue-score.js"></script><script defer src="/static/panel.js"></script>
 </head><body>
   <header class="masthead"><div class="shell mast-inner">
     {% include '_brand.html' %}
@@ -17,12 +17,12 @@
       <form method="post" action="/logout"><button class="nav-btn" type="submit">Выйти</button></form></nav>
   </div></header>
   <main class="shell">
-    <div class="page-title"><h1>Пульт эфира</h1>
+    <div class="page-title"><h1>Пульт эфира</h1><span class="meta" id="active-engine"></span>
       <button class="health-button" id="connection" type="button" data-health="yellow" aria-label="Состояние сервисов — проверяем связь" popovertarget="health-popover"><span class="health-dot" aria-hidden="true"></span></button>
       <section id="health-popover" popover="auto" aria-labelledby="health-heading">
         <h2 id="health-heading">Состояние сервисов</h2>
         <ul id="health-services" class="health-services"></ul>
-        <p id="health-stale" class="hint" hidden>Для ACE-Step и OpenRouter показаны последние данные, полученные от панели.</p>
+        <p id="health-stale" class="hint" hidden>Для генератора и OpenRouter показаны последние данные, полученные от панели.</p>
       </section>
     </div>
     <p class="notice error" id="model-error" role="alert" hidden></p>
@@ -55,11 +55,12 @@
             <button type="button" class="text-btn" id="undo-style" hidden>Вернуть прежний стиль</button>
             <div class="brief-params">
               <label>Темп, BPM<input id="brief-bpm" type="number" min="60" max="180" required></label>
-              <label>Размер<select id="brief-time"><option>2</option><option>3</option><option>4</option><option>6</option></select></label>
-              <label>Длина, с<input id="brief-duration" type="number" min="10" max="600" step="1" placeholder="Авто" aria-describedby="duration-hint"></label>
+              <label id="meter-field">Размер<select id="brief-time"><option>2</option><option>3</option><option>4</option><option>6</option></select></label>
+              <label id="duration-field">Длина, с<input id="brief-duration" type="number" min="10" max="600" step="1" placeholder="Авто" aria-describedby="duration-hint"></label>
               <label id="language-field">Язык вокала<select id="brief-language"><option value="ru">Русский</option><option value="en">Английский</option></select></label>
             </div>
             <p id="duration-hint" class="hint">Оставьте длину пустой для автоматического выбора.</p>
+            <p id="yue-hint" class="hint" hidden>YuE2 использует BPM как подсказку к темпу и определяет язык по словам. Аудиореференсы и инструменталы доступны в ACE-Step.</p>
             <label class="check-label"><input type="checkbox" id="brief-instrumental">Инструментал (без вокала)</label>
             <div id="lyrics-field">
               <label for="brief-lyrics">Текст песни</label>
@@ -75,7 +76,25 @@
             </div>
             <div class="reference-row"><button type="button" id="open-reference" aria-haspopup="dialog" aria-controls="reference-dialog">Аудиореференс</button><span class="hint" id="ref-label" hidden></span><button type="button" id="remove-reference" class="text-btn" hidden>Убрать</button></div>
             <p id="missing-reference" class="hint" hidden>Исходный фрагмент недоступен. Прикрепите аудиореференс заново или продолжите без него.</p>
-            <div class="actions"><button class="primary" id="approve-draft" type="submit">Подтвердить и в очередь</button>
+            <div id="yue-score" class="score-editor stack" hidden>
+              <label>Способ генерации YuE2<select id="yue-mode">
+                <option value="direct">Сразу создать трек</option><option value="score">Сначала подготовить партитуру</option>
+              </select></label>
+              <p id="yue-direct-hint" class="hint">Длительность и размер определит генератор. Для настройки темпа и вступления выберите партитуру.</p>
+              <div id="score-planning" class="stack" hidden>
+                <button id="prepare-score" type="button">Подготовить партитуру</button>
+                <span class="hint" id="score-progress" role="status"></span>
+                <fieldset id="score-preview" class="stack" hidden disabled>
+                  <div class="score-params">
+                    <label>Темп партитуры, BPM<input id="score-tempo" type="number" min="30" max="300" step="1" required></label>
+                    <label>Убрать блоков вступления<select id="score-trim"></select></label>
+                  </div>
+                  <p class="meta" id="score-estimate" role="status"></p>
+                </fieldset>
+              </div>
+            </div>
+            <p class="hint" id="generation-blocker" role="status" hidden></p>
+            <div class="actions"><fieldset id="approve-access"><button class="primary" id="approve-draft" type="submit">Подтвердить и в очередь</button></fieldset>
               <button type="button" id="regen-draft">Пересоздать</button><button type="button" id="discard-draft" class="text-btn">Отбросить</button></div>
           </fieldset></form>
         </section>

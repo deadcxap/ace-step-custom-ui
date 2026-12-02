@@ -1,0 +1,178 @@
+"""YuE2 studio controls, backed by the local panel and an offline audio server."""
+
+import asyncio
+import base64
+import io
+import json
+import wave
+
+import httpx
+import pytest
+
+from tests.fakes import FakeServices
+
+pw = pytest.importorskip("playwright.async_api")
+
+ABC = """M:6/8
+Q:1/4=90
+K:C
+% intro
+[V:Vocal] z | z |
+[V:Ins] C | C |
+% verse
+[V:Vocal] A | A |
+[V:Ins] C | C |
+"""
+
+
+class YueServices(FakeServices):
+    def __init__(self):
+        super().__init__()
+        self.yue_requests = []
+        self.finish_track = asyncio.Event()
+        self.online = True
+
+    def transport(self):
+        return httpx.MockTransport(self.handle_yue)
+
+    async def handle_yue(self, request):
+        if request.url.host != "yue.invalid":
+            return self.handle(request)
+        if request.url.path == "/health":
+            if not self.online:
+                return httpx.Response(503)
+            return httpx.Response(200, json={"status": "ok"})
+        if request.url.path == "/v1/models":
+            return httpx.Response(200, json={"data": [{"id": "yue2"}]})
+        assert request.url.path == "/v1/tasks/run"
+        task = json.loads(request.content)["request"]
+        self.yue_requests.append(task)
+        abc = task["options"].get("abc", ABC)
+        result = {"artifacts": [{"id": "score", "kind": "custom", "payload": base64.b64encode(abc.encode()).decode()}]}
+        if "stop_after" not in task["options"]:
+            await self.finish_track.wait()
+            audio = io.BytesIO()
+            with wave.open(audio, "wb") as writer:
+                writer.setparams((2, 2, 48000, 0, "NONE", "NONE"))
+                writer.writeframes(bytes(48000 * 4))
+            result["audio"] = base64.b64encode(audio.getvalue()).decode()
+        return httpx.Response(200, json=result)
+
+
+@pytest.fixture
+def upstream():
+    return YueServices()
+
+
+async def change_engine(page, engine):
+    result = await page.request.patch("/api/admin/settings", data={"changes": {
+        "MUSIC_ENGINE": engine, "YUE_API_URL": "http://yue.invalid",
+    }})
+    assert result.ok, await result.text()
+
+
+async def test_score_preview_edits_private_draft_and_publishes_playable_track(studio, upstream):
+    page = studio
+    await change_engine(page, "yue2")
+    await page.reload()
+    await pw.expect(page.locator("#active-engine")).to_contain_text("YuE2")
+    await page.locator("#connection").click()
+    await pw.expect(page.locator("#health-services")).to_contain_text("YuE2")
+    await page.keyboard.press("Escape")
+    await page.locator("#request").fill("Кошачий вальс")
+    await page.locator("#create-draft").click()
+    await pw.expect(page.locator("#yue-mode")).to_have_value("direct")
+    await pw.expect(page.locator("#open-reference")).to_be_disabled()
+    await page.locator("#yue-mode").select_option("score")
+    await pw.expect(page.locator("#approve-draft")).to_be_disabled()
+    await page.locator("#prepare-score").click()
+    await pw.expect(page.locator("#score-estimate")).to_contain_text("Размер 6/8 · Тактов 4 · Расчётная длительность 0:08")
+    await page.locator("#score-tempo").fill("120")
+    await page.locator("#score-trim").select_option("1")
+    await pw.expect(page.locator("#score-estimate")).to_contain_text("Тактов 2 · Расчётная длительность 0:03")
+    await page.reload()
+    await pw.expect(page.locator("#score-tempo")).to_have_value("120")
+    await pw.expect(page.locator("#score-trim")).to_have_value("1")
+
+    await page.locator("#brief-style").fill("slow jazz")
+    await pw.expect(page.locator("#score-preview")).to_be_hidden()
+    await pw.expect(page.locator("#approve-draft")).to_be_disabled()
+    await page.locator("#prepare-score").click()
+    await pw.expect(page.locator("#score-tempo")).to_have_value("90")
+    await page.locator("#score-tempo").fill("120")
+    await page.locator("#score-trim").select_option("1")
+    lyrics = await page.locator("#brief-lyrics").input_value()
+    try:
+        async with page.expect_request("**/approve") as approval:
+            await page.locator("#approve-draft").click()
+        payload = (await approval.value).post_data_json
+        assert payload["expected_engine"] == "yue2"
+        assert payload["score"]["tempo"] == 120 and payload["score"]["trim_intro_blocks"] == 1
+        await pw.expect(page.locator("#jobs")).to_contain_text("Прошло", timeout=10000)
+        await pw.expect(page.locator("#jobs progress")).to_have_count(0)
+        await page.locator(".history-row summary").click()
+        await pw.expect(page.locator(".history-content")).to_contain_text("Текст для YuE2")
+    finally:
+        upstream.finish_track.set()
+    link = page.get_by_role("link", name="Скачать партитуру ABC")
+    await pw.expect(link).to_be_visible(timeout=10000)
+    score = await page.request.get(await link.get_attribute("href"))
+    assert score.ok and "Q:1/4=120" in await score.text()
+    audio = await page.request.get(await page.locator(".history-download").get_attribute("href"), headers={"Range": "bytes=0-3"})
+    assert audio.status == 206 and await audio.body() == b"fLaC"
+    await page.get_by_role("button", name="Слушать").click()
+    await pw.expect(page.locator("#player-lyrics-content")).to_contain_text("Кот проспал")
+    assert [r["options"].get("stop_after") for r in upstream.yue_requests] == ["abc", "abc", None]
+    assert upstream.yue_requests[-1]["lyrics"] == lyrics
+
+
+async def test_engine_switch_preserves_incompatible_ace_draft_fields(studio, upstream):
+    page = studio
+    upstream.instrumental = True
+    await page.locator("#request").fill("Инструментал")
+    await page.locator("#create-draft").click()
+    await page.locator("#brief-duration").fill("150")
+    await page.locator("#brief-time").select_option("6")
+    await pw.expect(page.locator("#save-status")).to_have_text("Сохранено")
+    await change_engine(page, "yue2")
+    await pw.expect(page.locator("#generation-blocker")).to_contain_text("снимите отметку")
+    await pw.expect(page.locator("#approve-draft")).to_be_disabled()
+    await pw.expect(page.locator("#brief-duration")).to_be_hidden()
+    await pw.expect(page.locator("#brief-time")).to_be_hidden()
+    await change_engine(page, "ace_step")
+    await pw.expect(page.locator("#active-engine")).to_contain_text("ACE-Step")
+    await pw.expect(page.locator("#brief-duration")).to_be_visible()
+    await pw.expect(page.locator("#brief-duration")).to_have_value("150")
+    await pw.expect(page.locator("#brief-time")).to_have_value("6")
+    await pw.expect(page.locator("#brief-instrumental")).to_be_checked()
+    await pw.expect(page.locator("#approve-draft")).to_be_enabled()
+    assert not upstream.yue_requests and not upstream.submissions
+
+    await change_engine(page, "yue2")
+    await pw.expect(page.locator("#generation-blocker")).to_be_visible()
+    await page.locator("#brief-instrumental").uncheck()
+    await page.locator("#brief-lyrics").fill("[Verse]\nУтро над рекой")
+    upstream.finish_track.set()
+    async with page.expect_request("**/approve") as approval:
+        await page.locator("#approve-draft").click()
+    sent = (await approval.value).post_data_json
+    assert sent["expected_engine"] == "yue2" and "score" not in sent
+    await pw.expect(page.locator(".history-listen")).to_be_visible(timeout=10000)
+    task, = upstream.yue_requests
+    assert "abc" not in task["options"] and "stop_after" not in task["options"]
+
+
+async def test_offline_generator_keeps_lyrics_editable_and_blocks_planning_and_approval(studio, upstream):
+    page = studio
+    upstream.online = False
+    await change_engine(page, "yue2")
+    await page.reload()
+    await page.locator("#request").fill("Песня пока генератор выключен")
+    await page.locator("#create-draft").click()
+    await pw.expect(page.locator("#generation-blocker")).to_contain_text("YuE2")
+    await pw.expect(page.locator("#approve-draft")).to_be_disabled()
+    await page.locator("#brief-lyrics").fill("Пишем слова и сохраняем")
+    await pw.expect(page.locator("#save-status")).to_have_text("Сохранено")
+    await page.locator("#yue-mode").select_option("score")
+    await pw.expect(page.locator("#prepare-score")).to_be_disabled()
+    assert not upstream.yue_requests
