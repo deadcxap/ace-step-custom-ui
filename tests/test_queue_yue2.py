@@ -26,10 +26,10 @@ class YueGenerator(Yue2):
             raise self.failure
         response_path.write_text("a complete reply")
 
-    async def finish(self, response_path, audio_path, score_path):
+    async def finish(self, response_path, audio_path, score_path, *, supplied_score=None):
         assert response_path.read_text() == "a complete reply"
         audio_path.write_bytes(b"test FLAC")
-        score_path.write_text("X:1")
+        score_path.write_text(supplied_score or "X:1")
         return 12.5
 
 
@@ -45,13 +45,14 @@ async def test_yue_synchronous_request_time_and_durable_local_finishing(tmp_path
     queue = yue_queue(tmp_path, yue)
     now = 1000
     monkeypatch.setattr(queue_module, "time", SimpleNamespace(time=lambda: now))
-    queue.enqueue("song", "Первая", BRIEF, abc="X:1", seed=55, owner="dj")
+    approved_score = "X:42\nQ:1/4=120\n[V:Vocal] A2|"
+    queue.enqueue("song", "Первая", BRIEF, abc=approved_score, seed=55, owner="dj")
     queue.enqueue("other", "Вторая", BRIEF)
     work = asyncio.create_task(queue._step())
     await asyncio.sleep(0)
     try:
         assert len(yue.sent) == 1
-        assert yue.sent[0]["request"]["seed"] == 55 and yue.sent[0]["request"]["options"]["abc"] == "X:1"
+        assert yue.sent[0]["request"]["seed"] == 55 and yue.sent[0]["request"]["options"]["abc"] == approved_score
         now += 183
         job, = queue.state("dj")
         assert (job["status"], job["elapsed_seconds"], job["progress"]) == ("running", 183, None)
@@ -69,7 +70,8 @@ async def test_yue_synchronous_request_time_and_durable_local_finishing(tmp_path
     resumed._recover_files()
     await resumed._step()
     assert len(yue.sent) == 1
-    assert resumed.media("song", "dj").suffix == ".flac" and resumed.score("song", "dj").read_text() == "X:1"
+    assert resumed.media("song", "dj").suffix == ".flac"
+    assert resumed.score("song", "dj").read_text() == approved_score
     assert resumed.media("song") is None and resumed.score("song") is None
     detail = await resumed.history_detail("song", "dj")
     assert detail["engine"] == "yue2" and detail["has_score"] and detail["duration_seconds"] == 12.5

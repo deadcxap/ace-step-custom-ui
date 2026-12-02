@@ -134,18 +134,23 @@ class YueGeneration:
         self.queue._update(row, status="uncertain", stage=YUE_UNCERTAIN, error=YUE_UNCERTAIN, progress=None)
         logger.warning("job=%s Результат YuE2 неизвестен, очередь приостановлена", _job_id(row))
 
+    @staticmethod
+    def _saved_payload(row):
+        try:
+            payload = json.loads(row["payload"])
+            if isinstance(payload["request"]["options"], dict):
+                return payload
+        except (TypeError, KeyError, ValueError):
+            pass
+        raise YueError("Не удалось восстановить параметры сохранённой заявки.")
+
     async def advance(self, row, fresh):
         seq = row["seq"]
         response = self.queue.staging / f"{seq}.json"
         if fresh:
             logger.info("job=%s Отправляем заявку в YuE2", _job_id(row))
             try:
-                payload = json.loads(row["payload"])
-            except (TypeError, ValueError):
-                self.queue._ended(row, "Не удалось восстановить параметры сохранённой заявки.")
-                return
-            try:
-                await self.client.generate(payload, response)
+                await self.client.generate(self._saved_payload(row), response)
             except asyncio.CancelledError:
                 if not response.is_file():
                     self.interrupted(row)
@@ -167,7 +172,13 @@ class YueGeneration:
         flac = self.queue.tracks / f"{seq}.flac"
         score = self.queue.tracks / f"{seq}.abc"
         try:
-            duration = await self.client.finish(response, flac, score)
+            # YuE2 does not echo the supplied score on every render. The job snapshot
+            # keeps the exact approved edits even when encoding resumes after a restart.
+            options = self._saved_payload(row)["request"]["options"]
+            if "abc" in options:
+                duration = await self.client.finish(response, flac, score, supplied_score=options["abc"])
+            else:
+                duration = await self.client.finish(response, flac, score)
         except (YueError, OSError, TimeoutError) as exc:
             self.queue._ended(row, str(exc) if isinstance(exc, YueError) else "Не удалось сохранить трек YuE2.")
             flac.unlink(missing_ok=True)
