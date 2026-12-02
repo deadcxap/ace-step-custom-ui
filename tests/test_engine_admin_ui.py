@@ -63,7 +63,7 @@ async def test_switch_engine_and_resume_another_studios_interrupted_job(studio, 
     await save.click()
     await pw.expect(studio.locator("#save-status")).to_have_text("Настройки сохранены")
     await pw.expect(engine).to_contain_text("YuE2 · Доступен", timeout=10000)
-    await pw.expect(engine).to_have_attribute("data-state", "green")
+    await pw.expect(engine).to_have_attribute("data-health", "green")
     await pw.expect(resume).to_be_hidden()
 
     credentials = {"username": "artist", "password": "artist-pass"}

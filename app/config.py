@@ -17,6 +17,10 @@ class Settings:
     log_level: str = ""
     review_model: str = ""
     review_effort: str = ""
+    music_engine: str = ""
+    yue_url: str = ""
+    yue_guidance: str = ""
+    yue_steps: str = ""
 
     @classmethod
     def from_env(cls):
@@ -31,4 +35,8 @@ class Settings:
             os.getenv("UVICORN_LOG_LEVEL", ""),
             review_model=os.getenv("OPENROUTER_REVIEW_MODEL", ""),
             review_effort=os.getenv("OPENROUTER_REVIEW_REASONING_EFFORT", ""),
+            music_engine=os.getenv("MUSIC_ENGINE", ""),
+            yue_url=os.getenv("YUE_API_URL", ""),
+            yue_guidance=os.getenv("YUE_GUIDANCE_SCALE", ""),
+            yue_steps=os.getenv("YUE_NUM_INFERENCE_STEPS", ""),
         )

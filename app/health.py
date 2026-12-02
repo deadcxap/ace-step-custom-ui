@@ -44,6 +44,7 @@ class Health:
         self.clock = clock
         self.monotonic = monotonic
         self.services = {"ace": Service(15), "openrouter": Service(60)}
+        self.names = dict(SERVICE_NAMES)
         self.probes = {}
         self.retired_probes = set()
         self.drafting_service = ContextVar("drafting_service", default=None)
@@ -80,13 +81,13 @@ class Health:
             record.detail = error
             status = f" (HTTP {http_status})" if http_status is not None else ""
             if record.failures == 1:
-                logger.warning("Первая неудачная проверка связи с %s%s.", SERVICE_NAMES[service], status)
+                logger.warning("Первая неудачная проверка связи с %s%s.", self.names[service], status)
             elif record.failures == UNAVAILABLE_AFTER:
                 logger.error("%s недоступен после %d неудачных проверок подряд%s.",
-                             SERVICE_NAMES[service], record.failures, status)
+                             self.names[service], record.failures, status)
         else:
             if record.failures:
-                logger.info("Связь с %s восстановлена. Ошибок подряд было %d.", SERVICE_NAMES[service], record.failures)
+                logger.info("Связь с %s восстановлена. Ошибок подряд было %d.", self.names[service], record.failures)
             record.failures = 0
             record.last_success = record.last_check
             record.detail = "Доступен"
@@ -126,16 +127,35 @@ class Health:
         if self.services[service] is record and revision == record.revision:
             self.observe(service, error, http_status=http_status)
 
+    def _schedule(self, name, *, confirm=False):
+        record = self.services[name]
+        # A new approval can verify a previously healthy GPU host that the operator just stopped.
+        due = record.retry_after if confirm and not record.failures else max(record.next_check, record.retry_after)
+        if (name in self.probes and not record.active and not record.probe and
+                self.monotonic() >= due):
+            record.probe = asyncio.create_task(self._check(name), name=f"health-{name}")
+        return record.probe
+
+    def can_submit(self):
+        self._schedule("ace")
+        record = self.services["ace"]
+        return record.last_success is not None and not record.failures and not record.probe
+
+    async def generation_available(self):
+        probe = self._schedule("ace", confirm=True)
+        if probe:
+            await asyncio.shield(probe)
+        return self.can_submit()
+
     def snapshot(self):
         now = self.clock()
         mono = self.monotonic()
         rows = {"app": {"status": "green", "failures": 0, "last_success": now,
                         "last_check": now, "detail": "Доступно"}}
         for name, record in self.services.items():
-            if name in self.probes and not record.active and not record.probe and mono >= max(record.next_check, record.retry_after):
-                record.probe = asyncio.create_task(self._check(name), name=f"health-{name}")
+            self._schedule(name)
             status, detail = record.status(), record.detail
-            if status == "green" and mono > record.next_check + record.interval:
+            if status == "green" and not record.active and mono > record.next_check + record.interval:
                 # A tab reopened after a long break. Wait for fresh evidence.
                 status, detail = "yellow", "Обновляем статус"
             rows[name] = {"status": status, "detail": detail, "failures": record.failures,

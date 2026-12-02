@@ -44,3 +44,7 @@
   .save-bar .hint { width: 100%; }
   .save-bar .hint:empty { display: none; }
 }
+#engine-status[data-health]::before {
+  content: ""; display: inline-block; width: .65rem; height: .65rem;
+  margin-right: .45rem; border-radius: 50%; background: var(--signal);
+}

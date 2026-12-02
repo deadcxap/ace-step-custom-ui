@@ -3,6 +3,7 @@
 import json
 
 from fastapi import APIRouter, HTTPException, Request
+from pydantic import BaseModel, Field
 
 from app.presentation import PRESENTATION_KEYS, validate_field
 from app.runtime_settings import RUNTIME_KEYS
@@ -10,6 +11,35 @@ from app.runtime_settings import RUNTIME_KEYS
 router = APIRouter()
 ADMIN_CREDENTIALS = {"ADMIN_USERNAME", "ADMIN_PASSWORD"}
 MAX_SETTINGS_BYTES = 3 * 1024 * 1024
+
+
+def engine_status(state):
+    queue = state.queue
+    pinned = queue.required_configuration()
+    return {"name": queue.engine_name, "health": state.health.snapshot()["services"]["ace"],
+            "required_engine": pinned["engine"] if pinned else None, "uncertain": queue.uncertain_token()}
+
+
+@router.get("/api/admin/engine")
+async def get_engine(request: Request):
+    return engine_status(request.app.state)
+
+
+class ResumeGeneration(BaseModel):
+    token: str = Field(min_length=1, max_length=128)
+
+
+@router.post("/api/admin/engine/resume")
+async def resume_engine(request: Request, body: ResumeGeneration):
+    state = request.app.state
+    async with state.runtime.lock:
+        with state.store.connect() as db:
+            state.store.require_admin_session(db, request.cookies.get("ace_session"))
+        try:
+            state.queue.release_uncertain(body.token)
+        except ValueError as exc:
+            raise HTTPException(409, str(exc)) from exc
+        return engine_status(state)
 
 
 def snapshot(request):
