@@ -40,6 +40,54 @@ AUDIO_OBSERVER = """() => {
 }"""
 
 
+async def test_admin_can_listen_to_another_studio_without_announcing_its_completion(studio, upstream):
+    credentials = {"username": "radio", "password": "radio-password"}
+    assert (await studio.request.post("/api/admin/users", data=credentials)).status == 201
+    artist = await studio.context.browser.new_page(base_url=studio.url)
+    title = "Заявка слушателя"
+    lyrics = "Первый снег летит"
+    upstream.held_tasks.add(1)
+    try:
+        assert (await artist.request.post("/login", form=credentials)).ok
+        await artist.goto("/")
+        await configure_audio(studio, "bell", True)
+        await studio.evaluate(AUDIO_OBSERVER)
+        await submit_song(artist, title, "[Verse]\n" + lyrics)
+        row = studio.locator(".history-row").filter(has_text=title)
+        await pw.expect(row.locator(".history-owner")).to_contain_text("radio")
+        await pw.expect(studio.locator("#queue-count")).to_have_text("0")
+        await pw.expect(artist.locator("#queue-count")).to_have_text("1")
+        await row.locator(".history-details > summary").click()
+        await pw.expect(row.locator(".history-lyrics")).to_contain_text(lyrics)
+        upstream.held_tasks.remove(1)
+        listen = row.get_by_role("button", name="Слушать")
+        await pw.expect(listen).to_be_visible(timeout=10000)
+        await pw.expect(row.get_by_role("link", name="Скачать")).to_be_visible()
+        await pw.expect(row.get_by_role("button", name="Ещё вариант")).to_have_count(0)
+        await pw.expect(row.get_by_role("button", name="Удалить")).to_have_count(0)
+        await pw.expect(studio.locator("#ready-notice")).to_be_hidden()
+        await pw.expect(studio.locator("#clear-history")).to_be_hidden()
+        assert await studio.evaluate("heard") == {"notes": [], "tracks": []}
+
+        await listen.click()
+        await pw.expect(studio.locator("#player-lyrics-content")).to_have_text(lyrics)
+        await studio.evaluate("refresh()")
+        await pw.expect(studio.locator("#player-title")).to_have_text(title)
+        assert await studio.evaluate("heard.tracks") == [title]
+
+        await submit_song(studio, "Своя заявка")
+        await pw.expect(studio.locator("#history-count")).to_have_text("2")
+        await pw.expect(artist.locator("#history-count")).to_have_text("1")
+        await studio.locator("#clear-history").click()
+        await studio.locator("#confirm-accept").click()
+        await pw.expect(studio.locator("#history-count")).to_have_text("1")
+        await pw.expect(row).to_be_visible()
+        await pw.expect(artist.locator(".history-row")).to_contain_text(title)
+    finally:
+        upstream.held_tasks.discard(1)
+        await artist.close()
+
+
 async def test_manual_playback_keeps_three_completions_in_order_across_mode_changes(studio, upstream):
     page = studio
     upstream.held_tasks.update({1, 2, 3})
@@ -154,6 +202,7 @@ async def test_autoplay_preserves_fifo_when_completion_times_go_backwards(studio
         else:
             # Simulate a poll that sees both completions for the first time.
             state["jobs"] = [job for job in state["jobs"] if job["status"] != "ready"]
+        state["history"] = state["jobs"]
         await route.fulfill(json=state)
 
     await page.route("**/api/state", report_completions_together)
@@ -253,7 +302,7 @@ async def test_history_distinguishes_free_tiny_and_unreported_costs(studio):
     page = studio
     initial = await (await page.request.get("/api/state")).json()
     job = {"status": "failed", "created_at": 1700000000, "deletable": True, "elapsed_seconds": 3}
-    initial["jobs"] = [
+    initial["history"] = [
         {**job, "id": "legacy", "request": "Старая заявка", "usage": None},
         {**job, "id": "free", "request": "Бесплатная модель", "usage": {"total_tokens": 0, "cost_usd": "0"}},
         {**job, "id": "tiny", "request": "Малая стоимость", "usage": {"total_tokens": 1, "cost_usd": "0.000000001"}},

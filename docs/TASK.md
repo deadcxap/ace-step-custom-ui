@@ -36,7 +36,7 @@ The [v1.5.0 plan](v1.5.0/PLAN.md) covers history, song variants, the draft edito
    newly completed song's name in the queue even when the browser mutes audio.
    The sound and automatic playback can be changed in settings.
 7. Keep the audio and history across logins and container restarts until the
-   streamer deletes an individual result or explicitly clears the entire history.
+   streamer deletes an individual result or explicitly clears their own history.
    Clearing history removes the associated local files and preserves active orders.
    Each history entry expands to show the approved lyrics with their original
    section tags, the style prompt, the parameters used for submission and
@@ -65,11 +65,15 @@ Test audio is in `.refs/audio/`.
 The administrator manages service settings, appearance, the shared request examples
 and genre catalog, and panel accounts. Each setting can inherit its container or
 environment value or use a saved override. Each account owns its drafts, queue,
-history, audio references and playback settings. ACE-Step processes one approved
-job at a time across studios. Existing studio data belongs to the original admin.
+history, audio references and playback settings. The administrator's history shows
+approved jobs from all studios, identifies their owners and allows reading the job
+details and downloading the audio and score. Other accounts see only their own
+history. Deletion, song variants, notifications and autoplay are owner-scoped.
+ACE-Step processes one approved job at a time across studios. Existing studio data
+belongs to the original admin.
 
 Twitch channel point requests are deferred. Keep the request source separate
-from scheduling. Queue and history are private to the signed-in studio.
+from scheduling. Each studio's live queue shows its own jobs.
 
 ## Requirements
 - UI language: Russian. Simple controls; it is used during a live

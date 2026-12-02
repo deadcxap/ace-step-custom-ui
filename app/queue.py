@@ -327,18 +327,22 @@ class Queue:
         with self._db() as db:
             return [row[0] for row in db.execute("SELECT id FROM jobs")]
 
-    def state(self, owner: str = "admin") -> list[dict]:
+    def state(self, owner: str | None = "admin") -> list[dict]:
+        """Return FIFO-ordered jobs. The all-studio history includes each row's owner."""
+        owner_filter = "" if owner is None else "AND owner=:owner"
         with self._db() as db:
-            rows = db.execute("""
-                SELECT id, request, engine, ace_config, status, stage, error, progress, created_at, ready_at,
+            rows = db.execute(f"""
+                SELECT id, owner, request, engine, ace_config, status, stage, error, progress, created_at, ready_at,
                        last_update, status_since, submitted_at, duration_seconds, usage, instrumental
-                FROM jobs WHERE owner=? AND status != 'removed' ORDER BY seq
-            """, (owner,)).fetchall()
+                FROM jobs WHERE status != 'removed' {owner_filter} ORDER BY seq
+            """, {"owner": owner}).fetchall()
         jobs = []
-        waiting = 0
+        waiting = {}
         now = time.time()
         for row in rows:
             job = dict(row)
+            if owner is not None:
+                del job["owner"]
             job["instrumental"] = bool(row["instrumental"])
             job.update(self._metrics(row))
             since = job.pop("status_since")
@@ -366,8 +370,9 @@ class Queue:
             if job["status"] == "queued":
                 if mismatch:
                     job["stage"] = "Ожидаем настройки " + ("ACE-Step" if ace else "YuE2")
-                waiting += 1
-                job["position"] = waiting
+                position = waiting.get(row["owner"], 0) + 1
+                waiting[row["owner"]] = position
+                job["position"] = position
             job["deletable"] = job["status"] in {"ready", "failed"}
             jobs.append(job)
         return jobs
@@ -384,13 +389,13 @@ class Queue:
                 db.execute("UPDATE jobs SET duration_seconds=? WHERE seq=? AND status='ready' AND duration_seconds IS NULL",
                            (seconds, seq))
 
-    async def history_detail(self, job_id: str, owner: str = "admin") -> dict | None:
+    async def history_detail(self, job_id: str, owner: str | None = "admin") -> dict | None:
         with self._db() as db:
             row = db.execute("""
                 SELECT seq, engine, payload, brief, selection, clip, status, ready_at, status_since, submitted_at,
                        duration_seconds, usage, instrumental
-                FROM jobs WHERE id=? AND owner=? AND status != 'removed'
-            """, (job_id, owner)).fetchone()
+                FROM jobs WHERE id=:id AND (owner=:owner OR :owner IS NULL) AND status != 'removed'
+            """, {"id": job_id, "owner": owner}).fetchone()
         if row is None:
             return None
         detail = self._metrics(row)
@@ -451,17 +456,18 @@ class Queue:
 
     def _media(self, job_id, owner, *, score):
         with self._db() as db:
-            row = db.execute("SELECT seq, engine FROM jobs WHERE id=? AND owner=? AND status='ready'",
-                             (job_id, owner)).fetchone()
+            row = db.execute("""SELECT seq, engine FROM jobs
+                                WHERE id=:id AND (owner=:owner OR :owner IS NULL) AND status='ready'""",
+                             {"id": job_id, "owner": owner}).fetchone()
         if not row or (score and row["engine"] != "yue2"):
             return None
         path = self.tracks / f"{row['seq']}.abc" if score else self._audio_path(row["seq"], row["engine"])
         return path if path.is_file() else None
 
-    def media(self, job_id: str, owner: str = "admin") -> Path | None:
+    def media(self, job_id: str, owner: str | None = "admin") -> Path | None:
         return self._media(job_id, owner, score=False)
 
-    def score(self, job_id: str, owner: str = "admin") -> Path | None:
+    def score(self, job_id: str, owner: str | None = "admin") -> Path | None:
         return self._media(job_id, owner, score=True)
 
     def withdraw(self, job_id: str, owner: str = "admin") -> None:

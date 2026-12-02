@@ -77,7 +77,7 @@ async def test_drafts_and_playback_are_private_in_both_directions(two_studios, u
 
 
 @pytest.mark.skipif(not shutil.which("ffmpeg"), reason="FFmpeg is required for the generated audio")
-async def test_shared_worker_keeps_queue_history_audio_and_variants_private(two_studios, upstream):
+async def test_admin_reads_all_history_but_each_studio_controls_only_its_jobs(two_studios, upstream):
     owner, operator = two_studios
     upstream.held_tasks.add(1)
     first = await make_draft(owner, "Песня владельца")
@@ -89,26 +89,41 @@ async def test_shared_worker_keeps_queue_history_audio_and_variants_private(two_
     assert len(await wait_for_job(owner, first["id"], "running")) == 1
     assert len(await wait_for_job(operator, second["id"], "queued")) == 1
     assert len(upstream.submissions) == 1
+    state = (await owner.get("/api/state")).json()
+    assert [(row["id"], row["owner_name"], row["is_own"], row["status"]) for row in state["history"]] == [
+        (first["id"], "owner", True, "running"), (second["id"], "artist", False, "queued")]
+    assert "history" not in (await operator.get("/api/state")).json()
     assert (await owner.delete("/api/queue/" + second["id"])).status_code == 400
-    assert (await owner.get("/api/history/" + second["id"])).status_code == 404
+    assert (await owner.get("/api/history/" + second["id"])).json()["brief"]["lyrics"] == second["brief"]["lyrics"]
+    assert (await owner.get("/api/audio/" + second["id"])).status_code == 404
 
     extra = await make_draft(operator, "Передумал, отменяю")
     assert (await operator.post(f"/api/drafts/{extra['id']}/approve", json={"brief": extra["brief"]})).is_success
     assert (await operator.delete("/api/queue/" + extra["id"])).is_success
     assert (await operator.get("/api/history/" + extra["id"])).status_code == 404
+    assert (await owner.get("/api/history/" + extra["id"])).status_code == 404
 
     upstream.held_tasks.remove(1)
     assert len(await wait_for_job(owner, first["id"], "ready")) == 1
     assert len(await wait_for_job(operator, second["id"], "ready")) == 1
     assert len(upstream.submissions) == 2
+    history = (await owner.get("/api/state")).json()["history"]
+    assert [(row["id"], row["deletable"]) for row in history] == [(first["id"], True), (second["id"], False)]
 
     for client, other, track in [(owner, operator, first), (operator, owner, second)]:
         history = "/api/history/" + track["id"]
         audio = "/api/audio/" + track["id"]
-        assert (await other.get(history)).status_code == 404
+        if other is owner:
+            assert (await other.get(history)).json()["payload"]["lyrics"] == track["brief"]["lyrics"]
+            part = await other.get(audio, headers={"Range": "bytes=0-63"})
+            assert part.status_code == 206 and len(part.content) == 64
+            download = await other.get(audio + "?download=true")
+            assert download.is_success and "attachment" in download.headers["content-disposition"]
+        else:
+            assert (await other.get(history)).status_code == 404
+            assert (await other.get(audio, headers={"Range": "bytes=0-63"})).status_code == 404
+            assert (await other.get(audio + "?download=true")).status_code == 404
         assert (await other.post(history + "/variant")).status_code == 404
-        assert (await other.get(audio, headers={"Range": "bytes=0-63"})).status_code == 404
-        assert (await other.get(audio + "?download=true")).status_code == 404
         assert (await other.delete(history)).status_code == 400
         assert (await client.get(audio, headers={"Range": "bytes=0-63"})).status_code == 206
         assert (await client.get(history)).json()["payload"]["lyrics"] == track["brief"]["lyrics"]
@@ -119,6 +134,7 @@ async def test_shared_worker_keeps_queue_history_audio_and_variants_private(two_
     assert (await owner.delete("/api/history")).is_success
     assert (await owner.get("/api/audio/" + first["id"])).status_code == 404
     assert (await operator.get("/api/audio/" + second["id"])).is_success
+    assert [row["id"] for row in (await owner.get("/api/state")).json()["history"]] == [second["id"]]
     assert [job["id"] for job in (await operator.get("/api/state")).json()["jobs"]] == [second["id"]]
 
 
@@ -163,7 +179,10 @@ async def test_reference_presets_preview_crop_and_attachment_are_private(two_stu
         history = "/api/history/" + draft["id"]
         detail = (await client.get(history)).raise_for_status().json()
         assert detail["has_reference"] and detail["reference_name"] == name
-        assert (await other.get(history)).status_code == 404
+        if other is owner:
+            assert (await other.get(history)).json()["reference_name"] == name
+        else:
+            assert (await other.get(history)).status_code == 404
 
 
 @pytest.mark.skipif(not shutil.which("ffmpeg"), reason="FFmpeg is required for the generated audio")
@@ -179,3 +198,14 @@ async def test_deleting_a_user_finishes_started_job_and_withdraws_waiting_work(t
     upstream.held_tasks.clear()
     await wait_for_job(owner, song["id"], "ready")
     assert len(upstream.submissions) == 2
+    history = (await owner.get("/api/state")).json()["history"]
+    assert [(job["request"], job["status"], job["is_own"]) for job in history] == [
+        ("Уже играет", "ready", False), ("Ожидает", "failed", False), ("Следующая студия", "ready", True)]
+    assert history[0]["owner_name"] == history[1]["owner_name"] == "Удалённый пользователь"
+    credentials = {"username": "artist", "password": "artist-new-pass"}
+    account = (await owner.post("/api/admin/users", json=credentials)).raise_for_status().json()
+    assert (await operator.post("/login", data=credentials)).status_code == 303
+    operator.headers["X-Studio-Id"] = account["id"]
+    assert (await operator.get("/api/state")).json()["jobs"] == []
+    assert (await operator.get("/api/history/" + history[0]["id"])).status_code == 404
+    assert (await operator.get("/api/audio/" + history[0]["id"])).status_code == 404

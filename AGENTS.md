@@ -5,6 +5,7 @@ A web app that lets a streamer order AI-generated songs during a live stream.
 The backend turns a short request into a song brief (style tags, BPM, lyrics)
 via an LLM on OpenRouter, sends it to the selected ACE-Step 1.5 or YuE2 server,
 and returns the finished audio for playback. Each signed-in user has a private studio and queue.
+The administrator can read every studio's generation history. Other users see only their own.
 Twitch channel point requests are deferred. Keep the order queue a separate module.
 
 ## Environment

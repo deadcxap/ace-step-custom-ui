@@ -9,8 +9,9 @@ async def test_score_download_stays_below_history_content(studio):
     lyrics = "[Verse]\n" + ("ДлинноеСлово" * 24 + "\n") * 6
     abc = "M:4/4\nL:1/16\nQ:1/4=111\nK:C\n[V:Vocal] " + "C4D4E4F4|" * 30 + "\n[V:Ins] " + "z16|" * 30 + "\n"
     state = await (await studio.request.get("/api/state")).json()
-    state["jobs"] = [{"id": "layout", "request": "Проверка партитуры", "status": "ready", "deletable": True,
-                      "engine": "yue2", "created_at": 1700000000, "duration_seconds": 18}]
+    state["history"] = [{"id": "layout", "request": "Проверка партитуры", "status": "ready", "deletable": False,
+                         "engine": "yue2", "created_at": 1700000000, "duration_seconds": 18,
+                         "owner_name": "artist", "is_own": False}]
     detail = {
         "engine": "yue2", "has_score": True, "lyrics": lyrics,
         "brief": {"style": "calm pop", "lyrics": lyrics, "bpm": 111, "instrumental": False,

@@ -117,7 +117,7 @@
         </section>
       </div>
     </div>
-    <section class="panel history-panel"><div class="section-head"><div class="heading-group"><h2>История</h2><span id="history-count" class="count">0</span></div><button id="clear-history" class="text-btn danger" hidden>Очистить историю</button></div>
+    <section class="panel history-panel"><div class="section-head"><div class="heading-group"><h2>{{ 'История всех пользователей' if request.state.user.is_admin else 'История' }}</h2><span id="history-count" class="count">0</span></div><button id="clear-history" class="text-btn danger" hidden>Очистить свою историю</button></div>
       <div id="history"><p class="empty">Загрузка истории…</p></div>
     </section>
   </main>

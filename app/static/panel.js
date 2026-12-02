@@ -106,7 +106,7 @@ function cache(key, value) {
   } catch { /* The server still persists valid edits if browser storage is disabled. */ }
 }
 
-let state = {jobs: [], drafts: [], presets: [], settings: {autoplay: false, sound: "chime"}};
+let state = {jobs: [], history: [], drafts: [], presets: [], settings: {autoplay: false, sound: "chime"}};
 let selectedDraft = null;
 let referenceId = null;
 let languageChosen = false;
@@ -514,10 +514,10 @@ el("remove-reference").addEventListener("click", () => { referenceId = null; ren
 
 function renderJobs() {
   const inQueue = state.jobs.filter(active);
-  const history = [...state.jobs].reverse();
+  const history = [...state.history].reverse();
   el("queue-count").textContent = inQueue.length;
   el("history-count").textContent = history.length;
-  el("clear-history").hidden = !history.some(job => job.deletable);
+  el("clear-history").hidden = !state.jobs.some(job => job.deletable);
   const queueItems = inQueue.map(job => {
     const row = dom("div", "job");
     row.dataset.id = job.id;
@@ -702,7 +702,7 @@ async function showHistoryDetail(job, content) {
     }
     content.replaceChildren(body);
     if (data.duration_seconds != null) {
-      const current = state.jobs.find(item => item.id === job.id);
+      const current = state.history.find(item => item.id === job.id);
       if (current) content.closest(".history-row").querySelector(".history-metrics").textContent =
         historyMetrics({...current, duration_seconds: data.duration_seconds});
     }
@@ -735,17 +735,20 @@ function createHistoryRow(job) {
   metrics.title = "Время генерации считается от отправки в генератор до сохранения трека или ошибки.";
   const status = dom("p", "meta", date + " · ");
   status.append(dom("span", "history-status"));
+  if (job.owner_name) status.prepend("Студия ", dom("span", "history-owner"), " · ");
   info.append(dom("div", "item-title", job.request), status, dom("p", "danger history-error"), metrics);
   const actions = dom("div", "actions");
   const listen = action("Слушать", "history-listen", () => playJob(job));
   const download = dom("a", "button-link history-download", "Скачать");
   download.href = audioPath(job.id) + "?download=true";
-  const variant = action("Ещё вариант", "history-variant", () => createVariant(job.id));
-  const remove = action("Удалить", "danger history-delete", async () => {
-    await api(historyPath(job.id), "DELETE"); await refresh();
-  }, ["Удалить запись из истории?", job.request, "Удалить"]);
-  actions.append(labelHistoryIcon(listen, "play", "Слушать"), labelHistoryIcon(download, "download", "Скачать"),
-                 labelHistoryIcon(variant, "repeat", "Ещё вариант"), labelHistoryIcon(remove, "delete", "Удалить"));
+  actions.append(labelHistoryIcon(listen, "play", "Слушать"), labelHistoryIcon(download, "download", "Скачать"));
+  if (job.is_own !== false) {
+    const variant = action("Ещё вариант", "history-variant", () => createVariant(job.id));
+    const remove = action("Удалить", "danger history-delete", async () => {
+      await api(historyPath(job.id), "DELETE"); await refresh();
+    }, ["Удалить запись из истории?", job.request, "Удалить"]);
+    actions.append(labelHistoryIcon(variant, "repeat", "Ещё вариант"), labelHistoryIcon(remove, "delete", "Удалить"));
+  }
   const details = dom("details", "history-details");
   const content = dom("div", "history-content");
   details.append(dom("summary", "", "Параметры " + engineName(job.engine)), content);
@@ -771,6 +774,8 @@ function renderHistory(history) {
       if (row.querySelector("details").open) showHistoryDetail(job, row.querySelector(".history-content"));
     }
     row.dataset.status = job.status;
+    const owner = row.querySelector(".history-owner");
+    if (owner && owner.textContent !== job.owner_name) owner.textContent = job.owner_name;
     const stage = job.stage || (job.status === "ready" ? "Готово" : job.status === "failed" ? "Ошибка" : "В очереди");
     const label = active(job) && Number.isFinite(job.progress) ? Math.round(job.progress) + "% · " + stage : stage;
     const status = row.querySelector(".history-status");
@@ -781,7 +786,8 @@ function renderHistory(history) {
     error.hidden = !reason;
     row.querySelector(".history-listen").hidden = job.status !== "ready";
     row.querySelector(".history-download").hidden = job.status !== "ready";
-    row.querySelector(".history-delete").hidden = !job.deletable;
+    const remove = row.querySelector(".history-delete");
+    if (remove) remove.hidden = !job.deletable;
     const metrics = row.querySelector(".history-metrics");
     const text = historyMetrics(job);
     if (metrics.textContent !== text) metrics.textContent = text;
@@ -799,7 +805,7 @@ function updateRows(id, rows, emptyText) {
   if (old.length !== children.length || children.some((child, index) => !child.isEqualNode(old[index]))) node.replaceChildren(fragment);
 }
 el("clear-history").addEventListener("click", async () => {
-  if (!await confirmAction("Очистить историю?", "Все завершённые записи и сохранённые аудиофайлы будут удалены.", "Очистить историю")) return;
+  if (!await confirmAction("Очистить свою историю?", "Будут удалены завершённые записи вашей студии и сохранённые файлы этих треков.", "Очистить свою историю")) return;
   try { await api("/api/history", "DELETE"); await refresh(); } catch (error) { report(error); }
 });
 
@@ -897,7 +903,7 @@ function handleReady() {
   const activeIds = state.jobs.filter(active).map(job => job.id);
   cache("studio.pendingJobs", activeIds.length ? activeIds : null);
   const player = el("player");
-  if (playerId && !ids.has(playerId)) {
+  if (playerId && !state.history.some(job => job.id === playerId && job.status === "ready")) {
     player.pause(); player.removeAttribute("src"); player.load(); playerId = null;
     stagedTrack = null;
     el("player-title").textContent = "Трек не выбран"; el("player-status").textContent = "";
@@ -1098,6 +1104,7 @@ async function refresh() {
   lastPanelSuccess = Date.now() / 1000;
   if (version !== stateVersion) { renderConnection(); return; }
   state = latest;
+  state.history ??= state.jobs;
   renderConnection();
   message("model-error", state.model_error || "");
   updateCreateButtons();

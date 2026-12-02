@@ -39,12 +39,18 @@ class Studio:
     owner: str
     store: StudioStorage
     refs: References
+    is_admin: bool
+
+    @property
+    def history_owner(self) -> str | None:
+        return None if self.is_admin else self.owner
 
 
 async def current_studio(request: Request) -> Studio:
-    owner = request.state.user["id"]
+    user = request.state.user
+    owner = user["id"]
     state = request.app.state
-    return Studio(owner, state.store.for_user(owner), state.refs.for_user(owner))
+    return Studio(owner, state.store.for_user(owner), state.refs.for_user(owner), user["is_admin"])
 
 
 SignedInStudio = Annotated[Studio, Depends(current_studio)]
@@ -236,11 +242,21 @@ def attach_routes(app: FastAPI):
         return templates.TemplateResponse(request=request, name="admin.html")
 
     @app.get("/api/state")
-    async def current_state(studio: SignedInStudio):
-        return {"drafts": studio.store.drafts(), "jobs": state.queue.state(studio.owner), "presets": studio.refs.presets(),
-                "engine": state.queue.engine_name,
-                "settings": studio.store.settings(), "model_error": state.model_error,
-                "health": state.health.snapshot()}
+    async def current_state(studio: SignedInStudio, request: Request):
+        jobs = state.queue.state(studio.history_owner)
+        result = {"drafts": studio.store.drafts(), "jobs": jobs, "presets": studio.refs.presets(),
+                  "engine": state.queue.engine_name, "settings": studio.store.settings(),
+                  "model_error": state.model_error, "health": state.health.snapshot()}
+        if studio.is_admin:
+            names = {user["id"]: user["username"] for user in state.store.users(request.cookies.get(COOKIE))}
+            for job in jobs:
+                owner = job.pop("owner")
+                job["is_own"] = owner == studio.owner
+                job["owner_name"] = names.get(owner, "Удалённый пользователь")
+                job["deletable"] = job["is_own"] and job["deletable"]
+            result["history"] = jobs
+            result["jobs"] = [job for job in jobs if job["is_own"]]
+        return result
 
     @app.get("/api/health")
     async def service_health():
@@ -421,7 +437,7 @@ def attach_routes(app: FastAPI):
 
     @app.get("/api/history/{key}")
     async def history_detail(studio: SignedInStudio, key: str):
-        detail = await state.queue.history_detail(key, studio.owner)
+        detail = await state.queue.history_detail(key, studio.history_owner)
         if detail is None:
             raise HTTPException(404, "Запись истории не найдена.")
         return detail
@@ -457,7 +473,7 @@ def attach_routes(app: FastAPI):
 
     @app.get("/api/audio/{key}")
     async def audio(studio: SignedInStudio, key: str, download: bool = False):
-        path = state.queue.media(key, studio.owner)
+        path = state.queue.media(key, studio.history_owner)
         if path is None:
             raise HTTPException(404, "Трек не найден.")
         media_type = "audio/flac" if path.suffix == ".flac" else "audio/mpeg"
@@ -465,7 +481,7 @@ def attach_routes(app: FastAPI):
 
     @app.get("/api/history/{key}/score")
     async def download_score(studio: SignedInStudio, key: str):
-        path = state.queue.score(key, studio.owner)
+        path = state.queue.score(key, studio.history_owner)
         if path is None:
             raise HTTPException(404, "Партитура не найдена.")
         return TrackResponse(path, media_type="text/plain", filename=f"song-{key}.abc")

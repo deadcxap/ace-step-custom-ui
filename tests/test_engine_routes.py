@@ -122,6 +122,54 @@ async def test_score_render_and_one_shot_share_history_and_protect_files(tmp_pat
             assert db.execute("SELECT selection FROM jobs WHERE id=?", (track_id,)).fetchone()[0] is None
 
 
+async def test_only_admin_and_owner_can_read_a_studios_flac_and_score(tmp_path):
+    def service(req):
+        if req.url.path == "/health":
+            return httpx.Response(200, json={"status": "ok"})
+        if req.url.path == "/v1/models":
+            return httpx.Response(200, json={"data": [{"id": "yue2"}]})
+        assert req.url.path == "/v1/tasks/run"
+        return httpx.Response(200, json={"audio": yue_audio(), "artifacts": [
+            {"id": "score", "payload": base64.b64encode(SCORE.encode()).decode()}]})
+
+    async with panel(tmp_path, service) as (app, admin):
+        transport = httpx.ASGITransport(app=app)
+        async with (
+            httpx.AsyncClient(transport=transport, base_url="http://panel.test") as artist,
+            httpx.AsyncClient(transport=transport, base_url="http://panel.test") as visitor,
+        ):
+            for name, client in [("artist", artist), ("visitor", visitor)]:
+                credentials = {"username": name, "password": "local-user"}
+                account = (await admin.post("/api/admin/users", json=credentials)).raise_for_status().json()
+                assert (await client.post("/login", data=credentials)).status_code == 303
+                client.headers["X-Studio-Id"] = account["id"]
+            draft = app.state.store.for_user(artist.headers["X-Studio-Id"]).create_draft("Чужая песня", BRIEF)
+            job_id = draft["id"]
+            (await artist.post(f"/api/drafts/{job_id}/approve", json={"brief": BRIEF})).raise_for_status()
+            async with asyncio.timeout(6):
+                while (await artist.get("/api/state")).json()["jobs"][0]["status"] != "ready":
+                    await asyncio.sleep(.03)
+
+            listing = (await admin.get("/api/state")).json()
+            assert listing["jobs"] == []
+            assert [(job["id"], job["owner_name"]) for job in listing["history"]] == [(job_id, "artist")]
+            other_state = await visitor.get("/api/state")
+            assert other_state.json()["jobs"] == [] and job_id not in other_state.text
+            assert "history" not in other_state.json()
+            detail, audio = f"/api/history/{job_id}", f"/api/audio/{job_id}"
+            for client in (artist, admin):
+                assert (await client.get(detail)).raise_for_status().json()["has_score"]
+                assert (await client.get(detail + "/score")).raise_for_status().text == SCORE
+                part = await client.get(audio, headers={"Range": "bytes=0-3"})
+                assert part.status_code == 206 and part.content == b"fLaC"
+            for path in (detail, detail + "/score", audio + "?download=true"):
+                assert (await visitor.get(path)).status_code == 404
+            (await artist.delete(detail)).raise_for_status()
+            assert (await admin.get("/api/state")).json()["history"] == []
+            for path in (detail, detail + "/score", audio):
+                assert (await admin.get(path)).status_code == 404
+
+
 async def test_offline_or_changed_engine_keeps_draft(tmp_path):
     calls = []
 
