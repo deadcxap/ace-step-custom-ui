@@ -6,8 +6,8 @@ import logging
 import re
 import sqlite3
 
-from app.clients.ace_step import AceError, SubmissionUncertain, generation_payload
-from app.clients.yue2 import YueError, YueUncertain
+from app.clients.ace_step import AceError, AceOffline, SubmissionUncertain, generation_payload
+from app.clients.yue2 import YueError, YueOffline, YueUncertain
 
 
 TIMEOUT = "Генерация длится больше 3 минут. Проверьте ACE-Step. Следующая заявка ждёт."
@@ -101,6 +101,8 @@ class AceGeneration:
                 self._timeout(row)
             except SubmissionUncertain as exc:
                 self.queue._update(row, stage=str(exc), error=str(exc))
+            except AceOffline as exc:
+                self.queue._wait_for_connection(row, str(exc))
             except (AceError, ValueError, OSError) as exc:
                 error = str(exc) if isinstance(exc, AceError) else "Не удалось отправить заявку в ACE-Step."
                 self.queue._ended(row, error)
@@ -159,6 +161,9 @@ class YueGeneration:
                 if not response.is_file():
                     self.interrupted(row)
                     return
+            except YueOffline as exc:
+                self.queue._wait_for_connection(row, str(exc))
+                return
             except YueError as exc:
                 self.queue._ended(row, str(exc))
                 return

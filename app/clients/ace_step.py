@@ -20,6 +20,10 @@ class AceError(Exception):
     """An error with a user-facing message that contains no upstream details."""
 
 
+class AceOffline(AceError):
+    """The client could not connect, so submitting again will not duplicate this task."""
+
+
 class SubmissionUncertain(AceError):
     """The server may have received the POST. Do not retry it."""
 
@@ -119,7 +123,7 @@ class AceStep:
                     files = {"reference_audio": ("reference" + reference.suffix, audio, mime)}
                     response = await self.http.post(url, data=fields, files=files, **options)
         except (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout) as exc:
-            raise AceError(DISCONNECTED) from exc
+            raise AceOffline(DISCONNECTED) from exc
         except httpx.HTTPError as exc:
             raise SubmissionUncertain(UNCERTAIN) from exc
         if 400 <= response.status_code < 500 and response.status_code != 408:

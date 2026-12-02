@@ -3,10 +3,13 @@
 import asyncio
 from types import SimpleNamespace
 
+import httpx
 import pytest
 
 import app.queue as queue_module
+from app.clients.ace_step import AceStep
 from app.clients.yue2 import Yue2, YueError, YueUncertain
+from app.health import Health, ServiceClient, check_endpoint
 from app.queue import Queue
 from tests.test_queue import BRIEF, Generator
 
@@ -199,3 +202,59 @@ async def test_plan_and_generation_share_one_persistent_gpu_slot(tmp_path):
         queue.release_uncertain(token)
     queue.release_uncertain("plan-after-crash")
     assert not queue.busy()
+
+
+@pytest.mark.parametrize("engine", ["ace_step", "yue2"])
+async def test_generator_disappears_after_health_check_without_consuming_submission(tmp_path, engine):
+    now = 100
+    online = True
+    attempts = []
+    accepted = []
+
+    def serve(request):
+        if request.method == "POST":
+            attempts.append(request.content)
+            if not online:
+                raise httpx.ConnectError("Mock refused connection before sending", request=request)
+            accepted.append(request.content)
+            return httpx.Response(200, json={"data": {"task_id": "first"}})
+        if request.url.path == "/health":
+            return httpx.Response(200, json={"status": "ok"})
+        if request.url.path == "/v1/models":
+            return httpx.Response(200, json={"data": [{"id": "yue2"}]})
+        assert request.url.path == "/v1/stats"
+        return httpx.Response(200, json={"data": {"queue_size": 0}})
+
+    health = Health(clock=lambda: now, monotonic=lambda: now)
+    async with ServiceClient(health, transport=httpx.MockTransport(serve)) as http:
+        url = "http://generator.test"
+        if engine == "ace_step":
+            generator = AceStep(http, url, "test")
+            probe = lambda: check_endpoint(http, url + "/v1/stats", "test", "ace")
+        else:
+            generator = Yue2(http, url)
+            probe = generator.health
+        health.configure("ace", probe, "Missing generator")
+        queue = Queue(tmp_path, None, can_submit=health.can_submit)
+        queue.configure_engine(engine, generator)
+        assert await health.generation_available()
+        queue.enqueue("first", "Первая", BRIEF)
+        queue.enqueue("second", "Вторая", BRIEF)
+        online = False
+        await queue._step()
+        first, second = queue.state()
+        assert first["status"] == second["status"] == "queued"
+        assert first["position"] == 1 and second["position"] == 2
+        assert first["elapsed_seconds"] is None and not queue.uncertain()
+        assert health.services["ace"].failures == 1
+        await queue._step()
+        assert len(attempts) == 1 and not accepted
+
+        online = True
+        now += 16
+        assert await health.generation_available()
+        await queue._step()
+        first, second = queue.state()
+        assert first["status"] == "running" and first["error"] is None and second["status"] == "queued"
+        assert len(accepted) == 1 and attempts == accepted * 2
+    await health.close()

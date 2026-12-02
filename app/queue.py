@@ -519,7 +519,7 @@ class Queue:
             now = self.now()
             stage = "Генерируем музыку в YuE2" if self.engine_name == "yue2" else "Отправляем в ACE-Step"
             row = db.execute("""
-                UPDATE jobs SET status='running', stage=?, submitted_at=?, status_since=?, ace_config=?
+                UPDATE jobs SET status='running', stage=?, error=NULL, submitted_at=?, status_since=?, ace_config=?
                 WHERE seq=? RETURNING *
             """, (stage, now, now, self.configuration_id, first["seq"])).fetchone()
             if row and self.account_exists and not self.account_exists(row["owner"]):
@@ -529,6 +529,12 @@ class Queue:
                 logger.info("job=%s Снята заявка удалённой студии", _job_id(row))
                 return None, False
             return row, row is not None
+
+    def _wait_for_connection(self, row, detail: str):
+        # A verified pre-send connection failure leaves this job first in FIFO. The health
+        # gate will allow a fresh attempt when the selected generator responds again.
+        self._update(row, status="queued", stage=detail, error=detail, submitted_at=None, progress=None)
+        logger.warning("job=%s Генератор недоступен до отправки, заявка ждёт подключения", _job_id(row))
 
     def _update(self, row: sqlite3.Row, **values) -> None:
         if any(key in values and values[key] != row[key] for key in ("status", "stage", "progress")):
