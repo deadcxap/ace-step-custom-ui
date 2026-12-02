@@ -6,8 +6,12 @@ import logging
 import re
 import sqlite3
 
+import httpx
+
 from app.clients.ace_step import AceError, AceOffline, SubmissionUncertain, generation_payload
+from app.clients.runware import DownloadPending, LOST_RESULT, MISSING_KEY, RunwareError, download_flac, flac_duration
 from app.clients.yue2 import Yue2, YueError, YueOffline, YueUncertain
+from app.runware_brief import runware_task
 
 
 TIMEOUT = "Генерация длится больше 3 минут. Проверьте ACE-Step. Следующая заявка ждёт."
@@ -195,3 +199,82 @@ class YueGeneration:
         else:
             self.queue._ended(row, duration_seconds=duration)
         response.unlink(missing_ok=True)
+
+
+RUNWARE_FIRST_DOWNLOAD = 15
+RUNWARE_DOWNLOAD_INTERVAL = 10
+RUNWARE_DOWNLOAD_WINDOW = 180
+RUNWARE_EXPIRED = "За 3 минуты файл Runware не стал доступен для скачивания."
+
+
+class RunwareGeneration:
+    name = "runware"
+
+    def __init__(self, queue, client):
+        self.queue = queue
+        self.client = client
+
+    def payload(self, brief, *, abc, seed):
+        if self.client is None or not self.client.key:
+            raise RunwareError(MISSING_KEY)
+        if abc is not None:
+            raise ValueError("Партитура YuE2 доступна только при выборе YuE2.")
+        return runware_task(brief, self.client.model)
+
+    async def advance(self, row, fresh):
+        if fresh:
+            try:
+                payload = json.loads(row["payload"])
+                result = await self.client.generate(payload)
+            except RunwareError as exc:
+                self.queue._ended(row, str(exc))
+                return
+            except (TypeError, ValueError, IndexError, KeyError):
+                self.queue._ended(row, "Не удалось восстановить параметры Runware.")
+                return
+            except (OSError, TimeoutError, httpx.RequestError):
+                self.queue._ended(row, LOST_RESULT)
+                return
+            # One transaction publishes the completed paid response and the immutable download deadline.
+            now = self.queue.now()
+            self.queue._update(row, status="finishing", stage="Ожидаем файл Runware", audio_route=result.url,
+                               runware_result=json.dumps(result.metadata), download_until=now + RUNWARE_DOWNLOAD_WINDOW,
+                               next_download=now + RUNWARE_FIRST_DOWNLOAD)
+            logger.info("job=%s Генерация в Runware завершена, ожидаем файл", _job_id(row))
+        elif row["status"] == "finishing":
+            await self._download(row)
+        else:
+            # A previous process may have sent the paid POST. Never replay it.
+            self.queue._ended(row, LOST_RESULT)
+
+    async def _download(self, row):
+        destination = self.queue._audio_path(row["seq"], self.name)
+        if destination.is_file():
+            # The worker may have died after atomic publication but before marking the job ready.
+            try:
+                seconds = await flac_duration(destination)
+            except (OSError, RunwareError):
+                destination.unlink(missing_ok=True)
+            else:
+                self.queue._ended(row, duration_seconds=seconds)
+                return
+        now = self.queue.now()
+        deadline = row["download_until"]
+        if deadline is None or now >= deadline:
+            self.queue._ended(row, RUNWARE_EXPIRED)
+            return
+        if now < row["next_download"]:
+            return
+        http = self.queue.download_http or (self.client.http if self.client else None)
+        if http is None:
+            self.queue._ended(row, "Нет подключения для скачивания файла Runware.")
+            return
+        self.queue._update(row, next_download=now + RUNWARE_DOWNLOAD_INTERVAL, stage="Скачиваем FLAC из Runware")
+        try:
+            seconds = await download_flac(http, row["audio_route"], destination, deadline - now)
+        except DownloadPending:
+            self.queue._update(row, next_download=self.queue.now() + RUNWARE_DOWNLOAD_INTERVAL)
+        except (RunwareError, OSError) as exc:
+            self.queue._ended(row, str(exc) if isinstance(exc, RunwareError) else "Не удалось сохранить файл Runware.")
+        else:
+            self.queue._ended(row, duration_seconds=seconds)
