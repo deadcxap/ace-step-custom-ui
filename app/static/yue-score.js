@@ -4,6 +4,7 @@
 function createYueScoreEditor(onChange) {
   const section = el("yue-score");
   const tempo = el("score-tempo");
+  const meter = el("score-meter");
   const trim = el("score-trim");
   const plurals = new Intl.PluralRules("ru");
   function barCount(count) {
@@ -15,11 +16,11 @@ function createYueScoreEditor(onChange) {
 
   function remember() {
     if (draftId) cache("studio.score." + draftId, {
-      scoreId: score?.id, tempo: tempo.value, trim: trim.value,
+      scoreId: score?.id, tempo: tempo.value, meter: meter.value, trim: trim.value,
     });
   }
   section.addEventListener("input", event => {
-    event.stopPropagation(); // Tempo and intro here belong to the score, not the song brief.
+    event.stopPropagation(); // Score controls have their own cache, independent of the song brief.
     remember();
     onChange();
   });
@@ -39,6 +40,10 @@ function createYueScoreEditor(onChange) {
     const saved = readCache("studio.score." + draftId);
     const same = saved?.scoreId === score.id;
     tempo.value = same ? saved.tempo : score.tempo;
+    const meters = ["2/4", "3/4", "4/4", "6/8"];
+    if (!meters.includes(score.meter)) meters.unshift(score.meter);
+    meter.replaceChildren(...meters.map(value => new Option(value, value)));
+    meter.value = same && meters.includes(saved.meter) ? saved.meter : score.meter;
     const hint = el("score-tempo-hint");
     hint.hidden = score.tempo >= 30 && score.tempo <= 300;
     hint.textContent = hint.hidden ? "" : `Можно оставить исходный темп ${score.tempo} BPM или выбрать от 30 до 300 BPM.`;
@@ -74,7 +79,8 @@ function createYueScoreEditor(onChange) {
     const intro = score.bars_per_intro_block.reduce((sum, bars) => sum + bars, 0);
     const removed = score.bars_per_intro_block.slice(0, Number(trim.value)).reduce((sum, bars) => sum + bars, 0);
     const bars = score.bars - removed;
-    const secondsPerBar = score.beats_per_bar * 60 / bpm;
+    const [numerator, denominator] = meter.value.split("/").map(Number);
+    const secondsPerBar = numerator * 4 / denominator * 60 / bpm;
     const valid = tempo.validity.valid && Number.isFinite(secondsPerBar) && secondsPerBar > 0;
     let introSummary = "Вступления нет";
     if (intro) {
@@ -91,7 +97,7 @@ function createYueScoreEditor(onChange) {
     open, sync, render,
     selection() {
       if (!score) return null;
-      return {id: score.id, tempo: tempo.valueAsNumber, trim_intro_blocks: Number(trim.value)};
+      return {id: score.id, tempo: tempo.valueAsNumber, meter: meter.value, trim_intro_blocks: Number(trim.value)};
     },
   };
 }

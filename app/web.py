@@ -59,6 +59,7 @@ class ScoreSelection(BaseModel):
     id: str = Field(max_length=64)
     # The saved score can retain its original tempo; edit_score validates any new value.
     tempo: int = Field(strict=True, gt=0)
+    meter: str | None = Field(default=None, max_length=32, pattern=r"^[1-9][0-9]*/[1-9][0-9]*$")
     trim_intro_blocks: int = Field(default=0, strict=True, ge=0)
 
 
@@ -394,7 +395,8 @@ def attach_routes(app: FastAPI):
                     original = studio.store.score_for_render(key, payload.score.id, approved)
                     if original is None:
                         raise HTTPException(409, "Партитура устарела. Подготовьте её для текущего черновика.")
-                    abc = edit_score(original, bpm=payload.score.tempo, trim_intro_blocks=payload.score.trim_intro_blocks)
+                    abc = edit_score(original, bpm=payload.score.tempo, meter=payload.score.meter,
+                                     trim_intro_blocks=payload.score.trim_intro_blocks)
                 state.queue.enqueue(key, draft["request"], approved, selected_reference(studio, payload.reference_id),
                                     usage=latest["usage"], owner=studio.owner, abc=abc)
                 studio.store.remove_draft(key)

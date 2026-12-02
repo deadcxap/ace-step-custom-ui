@@ -14,14 +14,15 @@ from tests.fakes import FakeServices
 pw = pytest.importorskip("playwright.async_api")
 
 ABC = """M:6/8
+L:1/16
 Q:1/4=90
 K:C
 % intro
-[V:Vocal] z | z |
-[V:Ins] C | C |
+[V:Vocal] z12 | z12 |
+[V:Ins] C12 | C12 |
 % verse
-[V:Vocal] A | A |
-[V:Ins] C | C |
+[V:Vocal] A12 | A12 |
+[V:Ins] C12 | C12 |
 """
 
 
@@ -106,7 +107,7 @@ async def test_keep_native_tempo_outside_manual_range(studio, upstream, original
 
 async def test_score_preview_edits_private_draft_and_publishes_playable_track(studio, upstream):
     page = studio
-    upstream.score = ABC.replace("% verse", "[V:Vocal] z | z | z |\n[V:Ins] C | C | C |\n% verse")
+    upstream.score = ABC.replace("% verse", "[V:Vocal] z12 | z12 | z12 |\n[V:Ins] C12 | C12 | C12 |\n% verse")
     await change_engine(page, "yue2")
     await page.reload()
     await pw.expect(page.locator("#active-engine")).to_contain_text("YuE2")
@@ -133,19 +134,25 @@ async def test_score_preview_edits_private_draft_and_publishes_playable_track(st
     await pw.expect(page.locator("#score-tempo")).to_be_focused()
     await pw.expect(render).to_be_enabled()
     await pw.expect(page.locator("#score-estimate")).to_contain_text("Тактов 7 · Расчётная длительность 0:14")
-    await pw.expect(page.locator("#score-preview")).not_to_contain_text("Размер")
+    meter = page.get_by_role("combobox", name="Музыкальный размер", exact=True)
+    await pw.expect(meter).to_have_value("6/8")
+    await pw.expect(meter.locator("option")).to_have_text(["2/4", "3/4", "4/4", "6/8"])
     intro = page.locator("#score-intro-summary")
     trim = page.locator("#score-trim")
     await pw.expect(intro).to_have_text("Вступление — 5 тактов (0:10)")
     await pw.expect(trim.locator("option")).to_have_text(["Оставить целиком", "2 такта", "5 тактов"])
     await trim.select_option("1")
     await pw.expect(intro).to_have_text("Вступление — 5 тактов. Останется 3 такта (0:06)")
+    await meter.select_option("4/4")
+    await pw.expect(intro).to_have_text("Вступление — 5 тактов. Останется 3 такта (0:08)")
+    await pw.expect(page.locator("#score-estimate")).to_contain_text("0:13")
     await page.locator("#score-tempo").fill("120")
     await trim.select_option("2")
     await pw.expect(intro).to_have_text("Вступление — 5 тактов. Останется 0 тактов (0:00)")
-    await pw.expect(page.locator("#score-estimate")).to_contain_text("0:03")
+    await pw.expect(page.locator("#score-estimate")).to_contain_text("0:04")
     await page.reload()
     await pw.expect(page.locator("#score-tempo")).to_have_value("120")
+    await pw.expect(meter).to_have_value("4/4")
     await pw.expect(trim).to_have_value("2")
 
     await page.locator("#brief-style").fill("slow jazz")
@@ -153,6 +160,8 @@ async def test_score_preview_edits_private_draft_and_publishes_playable_track(st
     await pw.expect(render).to_be_enabled()
     await page.locator("#prepare-score").click()
     await pw.expect(page.locator("#score-tempo")).to_have_value("90")
+    await pw.expect(meter).to_have_value("6/8")
+    await meter.select_option("2/4")
     await page.locator("#score-tempo").fill("120")
     await trim.select_option("2")
     lyrics = await page.locator("#brief-lyrics").input_value()
@@ -162,6 +171,7 @@ async def test_score_preview_edits_private_draft_and_publishes_playable_track(st
         payload = (await approval.value).post_data_json
         assert payload["expected_engine"] == "yue2"
         assert payload["score"]["tempo"] == 120 and payload["score"]["trim_intro_blocks"] == 2
+        assert payload["score"]["meter"] == "2/4"
         await pw.expect(page.locator("#jobs")).to_contain_text("Прошло", timeout=10000)
         await pw.expect(page.locator("#jobs progress")).to_have_count(0)
         await page.locator(".history-row summary").click()
@@ -171,7 +181,8 @@ async def test_score_preview_edits_private_draft_and_publishes_playable_track(st
     link = page.get_by_role("link", name="Скачать партитуру ABC")
     await pw.expect(link).to_be_visible(timeout=10000)
     score = await page.request.get(await link.get_attribute("href"))
-    assert score.ok and "Q:1/4=120" in await score.text()
+    abc = await score.text()
+    assert score.ok and "Q:1/4=120" in abc and "M:2/4" in abc
     audio = await page.request.get(await page.locator(".history-download").get_attribute("href"), headers={"Range": "bytes=0-3"})
     assert audio.status == 206 and await audio.body() == b"fLaC"
     await page.get_by_role("button", name="Слушать").click()
@@ -181,7 +192,8 @@ async def test_score_preview_edits_private_draft_and_publishes_playable_track(st
 
 
 async def test_score_without_intro_hides_trim_and_can_render(studio, upstream):
-    upstream.score = ABC[:ABC.index("% intro")] + ABC[ABC.index("% verse"):]
+    verse = ABC[:ABC.index("% intro")] + ABC[ABC.index("% verse"):]
+    upstream.score = verse.replace("6/8", "7/8").replace("12", "14")
     upstream.finish_track.set()
     await change_engine(studio, "yue2")
     await studio.reload()
@@ -191,7 +203,20 @@ async def test_score_without_intro_hides_trim_and_can_render(studio, upstream):
     await pw.expect(studio.locator("#score-preview")).to_be_visible()
     await pw.expect(studio.locator("#score-trim")).to_be_hidden()
     await pw.expect(studio.locator("#score-intro-summary")).to_have_text("Вступления нет")
+    await pw.expect(studio.locator("#score-estimate")).to_contain_text("0:05")
+    meter = studio.get_by_role("combobox", name="Музыкальный размер", exact=True)
+    await pw.expect(meter).to_have_value("7/8")
+    await meter.select_option("3/4")
     await pw.expect(studio.locator("#score-estimate")).to_contain_text("0:04")
+    # Older saved edits only include tempo and intro trimming.
+    await studio.evaluate("""() => {
+        const key = Object.keys(sessionStorage).find(key => key.includes(".score."));
+        const edit = JSON.parse(sessionStorage.getItem(key));
+        delete edit.meter;
+        sessionStorage.setItem(key, JSON.stringify(edit));
+    }""")
+    await studio.reload()
+    await pw.expect(meter).to_have_value("7/8")
     async with studio.expect_request("**/approve") as approval:
         await studio.locator("#approve-draft").click()
     assert (await approval.value).post_data_json["score"]["trim_intro_blocks"] == 0

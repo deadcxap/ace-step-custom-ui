@@ -77,13 +77,14 @@
             <div class="reference-row" id="reference-row"><button type="button" id="open-reference" aria-haspopup="dialog" aria-controls="reference-dialog">Аудиореференс</button><span class="hint" id="ref-label" hidden></span><button type="button" id="remove-reference" class="text-btn" aria-label="Убрать аудиореференс" hidden>Убрать</button></div>
             <p id="missing-reference" class="hint" hidden>Исходный фрагмент недоступен. Прикрепите аудиореференс заново или продолжите без него.</p>
             <div id="yue-score" class="score-editor stack" hidden>
-              <p id="yue-direct-hint" class="hint">Можно сразу создать трек. Партитура позволяет заранее настроить темп и сократить вступление.</p>
+              <p id="yue-direct-hint" class="hint">Можно сразу создать трек. Партитура позволяет заранее задать темп и музыкальный размер, а также сократить вступление.</p>
               <span class="hint" id="score-progress" role="status" hidden>YuE2 готовит партитуру…</span>
               <fieldset id="score-preview" class="stack" hidden disabled>
                 <legend>Партитура готова</legend>
                 <p class="meta" id="score-intro-summary"></p>
                 <div class="score-params">
-                  <label>Темп партитуры, BPM<input id="score-tempo" type="number" min="30" max="300" step="1" required aria-describedby="score-tempo-hint"></label>
+                  <label>Темп, четвертей в минуту<input id="score-tempo" type="number" min="30" max="300" step="1" required aria-describedby="score-tempo-hint"></label>
+                  <label>Музыкальный размер<select id="score-meter"></select></label>
                   <label id="score-trim-field">Убрать из вступления<select id="score-trim" aria-describedby="score-intro-summary"></select></label>
                 </div>
                 <p class="hint" id="score-tempo-hint" hidden></p>

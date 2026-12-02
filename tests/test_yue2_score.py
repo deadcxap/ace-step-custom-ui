@@ -62,3 +62,52 @@ def test_native_voice_headers_chords_and_multibar_rests():
     trimmed = edit_score(abc, bpm=120, trim_intro_blocks=1)
     assert trimmed == head.replace('1/4=96', '1/4=120') + rest
     assert score_info(trimmed)['duration_seconds'] == 20
+
+
+NATIVE = ('X:1\nT:\nM:4/4\nL:1/16\nQ:1/4=96\nK:D\n'
+          '% intro\nV: Vocal\nz16|z16|\nV: Ins\nZ2|\n'
+          '% verse\nV: Vocal\n"Em"b4a4f4e2d2|"A"[K:A]^d3f3e6z4|\n'
+          'V: Ins\nZ2|\n')
+
+
+def test_native_meter_change_aligns_the_retained_voices_and_updates_timing():
+    changed = edit_score(NATIVE, bpm=120, trim_intro_blocks=1, meter='3/4')
+    assert 'M:3/4\nL:1/32\nQ:1/4=120' in changed
+    assert '% intro' not in changed
+    # 24 32nd-notes per bar. The second bar rounds its shared pulses to 5, 9, 18, 24.
+    assert '"Em"b6a6f6e3d3|"A"[K:A]^d4-^df4e8-ez6|' in changed
+    assert changed.endswith('V: Ins\nZ2|\n')
+    assert score_info(changed)['duration_seconds'] == 3
+
+
+def test_noninteger_meter_ratio_rounds_shared_onsets_without_dropping_notes_or_ties():
+    native = ('M:3/4\nL:1/16\nQ:1/4=90\nK:C\n'
+              '[V:Vocal] ^c3-cz3zC4|\nw: la la\n'
+              '[V:Ins] G4ABcdz4| % simultaneous fourth and eighth ticks\n')
+    changed = edit_score(native, bpm=90, trim_intro_blocks=0, meter='4/4')
+    assert '[V:Vocal] ^c4-cz4z2C4-C|' in changed
+    assert 'w: la la' in changed
+    assert '[V:Ins] G4-GA2Bcd2z4z|' in changed
+    assert '% simultaneous fourth and eighth ticks' in changed
+
+
+def test_changing_meter_pins_implicit_unit_and_preserves_existing_line_endings():
+    native = ('M:2/4\r\nQ:1/4=90\r\nK:C\r\n'
+              '[V:Vocal] C4 D4|\r\n[V:Ins] C8|\r\n')
+    changed = edit_score(native, bpm=90, trim_intro_blocks=0, meter='4/4')
+    assert changed == native.replace('M:2/4', 'M:4/4\r\nL:1/16').replace('C4 D4', 'C8 D8').replace('[V:Ins] C8', '[V:Ins] C16')
+
+
+def test_compound_meter_preserves_note_lengths_when_beat_totals_match():
+    native = NATIVE.replace('4/4', '3/4').replace('z16', 'z12').replace('b4a4f4e2d2', 'b3a3f3e2d').replace('^d3f3e6z4', '^d3f3e3z3')
+    assert edit_score(native, bpm=96, trim_intro_blocks=0, meter='6/8') == native.replace('3/4', '6/8')
+
+
+def test_unrecognized_meter_notation_and_incomplete_measures_keep_the_original_available():
+    for unsupported in (NATIVE.replace('b4a4', '(3b2c2d2'), NATIVE.replace('b4a4', 'b4'),
+                        NATIVE.replace('L:1/16', 'L:3/32')):
+        with pytest.raises(ValueError):
+            edit_score(unsupported, bpm=96, trim_intro_blocks=0, meter='3/4')
+        assert edit_score(unsupported, bpm=96, trim_intro_blocks=0, meter='4/4') == unsupported
+    with pytest.raises(ValueError):
+        edit_score(NATIVE, bpm=96, trim_intro_blocks=0, meter='5/7')

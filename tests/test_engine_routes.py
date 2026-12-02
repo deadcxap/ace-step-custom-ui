@@ -15,7 +15,8 @@ from app.main import create_app
 from tests.test_queue import BRIEF
 
 
-SCORE = "X:1\nM:4/4\nQ:1/4=90\nK:C\n% intro\n[V:Vocal] z|\n[V:Ins] C|\n% verse\n[V:Vocal] A|\n[V:Ins] C|\n"
+SCORE = ("X:1\nM:4/4\nL:1/16\nQ:1/4=90\nK:C\n% intro\n[V:Vocal] z16|\n[V:Ins] C16|\n"
+         "% verse\n[V:Vocal] A4B4c4d4|\n[V:Ins] Z|\n")
 
 
 @asynccontextmanager
@@ -79,7 +80,10 @@ async def test_score_render_and_one_shot_share_history_and_protect_files(tmp_pat
         assert (await client.get("/api/state")).json()["drafts"][0]["score"] == score
         # A plain draft retains the one-shot generation path.
         (await client.post(second + "/approve", json=payload)).raise_for_status()
-        render = {**payload, "score": {"id": score["id"], "tempo": 125, "trim_intro_blocks": 1}}
+        render = {**payload, "score": {"id": score["id"], "tempo": 125, "meter": "3/4", "trim_intro_blocks": 1}}
+        invalid = {**render, "score": {**render["score"], "meter": "1/502"}}
+        assert (await client.post(first + "/approve", json=invalid)).status_code == 400
+        assert app.state.store.for_user("admin").draft(drafts[0]["id"])["score"] == score
         (await client.post(first + "/approve", json=render)).raise_for_status()
         async with asyncio.timeout(6):
             while True:
@@ -88,6 +92,7 @@ async def test_score_render_and_one_shot_share_history_and_protect_files(tmp_pat
                     break
                 await asyncio.sleep(.03)
         assert len(calls) == 3 and "abc" not in calls[1] and "Q:1/4=125" in calls[2]["abc"]
+        assert "M:3/4" in calls[2]["abc"] and "% intro" not in calls[2]["abc"]
         track_id = drafts[0]["id"]
         path = "/api/history/" + track_id
         detail = (await client.get(path)).raise_for_status().json()

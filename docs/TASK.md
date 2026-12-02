@@ -189,6 +189,14 @@ With an explicit `options.abc`, the render response contained `audio`,
 case the panel saves the ABC submitted with the job. A one-shot render
 uses the score artifact returned by the generator.
 
+The score editor can also change the meter to 2/4, 3/4, 4/4 or 6/8.
+Both voices keep their bar counts, and the panel fits their notes and rests
+to the new bar length. The 10-bar score above was rendered again in 3/4
+at the same 111 BPM. The score duration was 16.22 s and the resulting
+stereo 48 kHz FLAC was 15.52 s. The history contained the edited ABC
+sent to YuE2. The track length shown before rendering is an estimate.
+See the [YuE2 notation guide](https://github.com/multimodal-art-projection/YuE/blob/main/skills/yue2-music/references/abc-editing.md).
+
 ## Acceptance for v1
 - A Russian request produces an editable draft in under 15 seconds.
 - An approved draft produces a playable track. The progress bar shows both
