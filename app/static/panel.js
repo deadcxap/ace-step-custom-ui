@@ -175,6 +175,7 @@ function renderEngineControls() {
   for (const id of ["meter-field", "duration-field", "duration-hint"]) el(id).hidden = yue;
   el("brief-time").disabled = yue;
   el("brief-duration").disabled = yue;
+  if (!yue && !draftBusy && !el("brief-duration").validity.valid) el("save-status").textContent = "Есть изменения";
   el("language-field").hidden = brief.instrumental || yue;
   el("brief-language").disabled = brief.instrumental || yue;
   el("yue-hint").hidden = !yue;
@@ -247,6 +248,8 @@ function displayDraft(draft) {
   const local = readCache("studio.edit." + draft.id);
   const values = local?.brief || draft.brief;
   for (const key of briefFields) el("brief-" + key).value = values[key] ?? (key === "language" ? "ru" : "");
+  const unfinishedDuration = readCache("studio.unfinishedDuration." + draft.id);
+  if (unfinishedDuration !== null) el("brief-duration").value = unfinishedDuration;
   el("brief-instrumental").checked = Boolean(values.instrumental);
   showDraftMode();
   lyricEdits = restoreLyricEdits(draft, local);
@@ -270,9 +273,20 @@ function draftPayload() {
   }
   return {brief, reference_id: referenceId || null};
 }
+function serverDraftPayload(payload, id, engine) {
+  const duration = payload.brief.duration;
+  const field = el("brief-duration");
+  if (engine !== "yue2" || duration == null ||
+      (Number.isInteger(duration) && duration >= Number(field.min) && duration <= Number(field.max))) return payload;
+  // Use the last acknowledged value after earlier writes finish. Keep the unfinished input in this tab.
+  const saved = state.drafts.find(draft => draft.id === id);
+  return {...payload, brief: {...payload.brief, duration: saved?.brief.duration ?? null}};
+}
 function markChanged() {
   if (!selectedDraft) return;
   renderEngineControls();
+  const duration = el("brief-duration");
+  if (!duration.validity.valid) cache("studio.unfinishedDuration." + selectedDraft, duration.value);
   cache("studio.edit." + selectedDraft, draftPayload());
   cacheLyricEdits(lyricEdits);
   el("save-status").textContent = "Есть изменения";
@@ -289,10 +303,11 @@ function persistDraft(nextReferenceId) {
     !field.willValidate || field.validity.valid || (field.id === "brief-lyrics" && field.validity.valueMissing));
   const local = draftPayload();
   const signature = JSON.stringify(local);
+  const engine = state.engine;
   const journal = lyricEdits;
   const through = journal.acknowledged + journal.pending.length;
   const task = draftWrite.then(async () => {
-    const payload = {brief: local.brief, reference_id: attaching ? nextReferenceId : local.reference_id};
+    const payload = serverDraftPayload({...local, reference_id: attaching ? nextReferenceId : local.reference_id}, id, engine);
     if (!valid) {
       const saved = state.drafts.find(item => item.id === id);
       if (!saved) throw new Error("Черновик уже закрыт.");
@@ -346,6 +361,7 @@ function lyricsLanguage(lyrics) {
   return (sung.match(/[а-яё]/gi) || []).length > (sung.match(/[a-z]/gi) || []).length ? "ru" : "en";
 }
 el("brief-fields").addEventListener("input", event => {
+  if (event.target.id === "brief-duration" && event.target.validity.valid) cache("studio.unfinishedDuration." + selectedDraft, null);
   if (event.target.id === "brief-instrumental") {
     showDraftMode();
     lyricReview.open(state.drafts.find(item => item.id === selectedDraft), lyricEdits?.pending);
@@ -391,7 +407,7 @@ el("prepare-score").addEventListener("click", async () => {
   message("error");
   try {
     await save;
-    const score = await api(draftPath(id) + "/score", "POST", {...payload, expected_engine: "yue2"});
+    const score = await api(draftPath(id) + "/score", "POST", {...serverDraftPayload(payload, id, "yue2"), expected_engine: "yue2"});
     stateVersion++;
     const draft = state.drafts.find(item => item.id === id);
     if (draft) draft.score = score;
@@ -469,13 +485,14 @@ async function changeDraft(operation) {
   try {
     await pendingSave;
     let replacement = null;
-    if (operation === "approve") await api(draftPath(id) + "/approve", "POST", payload);
+    if (operation === "approve") await api(draftPath(id) + "/approve", "POST", serverDraftPayload(payload, id, payload.expected_engine));
     if (operation === "discard") await api(draftPath(id), "DELETE");
     if (operation === "regenerate") replacement = await api(draftPath(id) + "/regenerate", "POST", {instrumental: payload.brief.instrumental});
     stateVersion++;
     cache("studio.edit." + id, null);
     cache("studio.lyricEdits." + id, null);
     cache("studio.score." + id, null);
+    cache("studio.unfinishedDuration." + id, null);
     cache("studio.language." + id, null);
     state.drafts = state.drafts.filter(item => item.id !== id);
     if (replacement) state.drafts.unshift(replacement);

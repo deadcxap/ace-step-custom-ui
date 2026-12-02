@@ -157,6 +157,7 @@ async def test_engine_switch_preserves_incompatible_ace_draft_fields(studio, ups
         await page.locator("#approve-draft").click()
     sent = (await approval.value).post_data_json
     assert sent["expected_engine"] == "yue2" and "score" not in sent
+    assert sent["brief"]["duration"] == 150
     await pw.expect(page.locator(".history-listen")).to_be_visible(timeout=10000)
     task, = upstream.yue_requests
     assert "abc" not in task["options"] and "stop_after" not in task["options"]
@@ -176,3 +177,55 @@ async def test_offline_generator_keeps_lyrics_editable_and_blocks_planning_and_a
     await page.locator("#yue-mode").select_option("score")
     await pw.expect(page.locator("#prepare-score")).to_be_disabled()
     assert not upstream.yue_requests
+
+
+async def test_hidden_unfinished_ace_duration_can_be_recovered_after_yue_saves_and_planning(studio, upstream):
+    page = studio
+    await page.locator("#request").fill("Вальс")
+    await page.locator("#create-draft").click()
+    duration = page.locator("#brief-duration")
+    await duration.fill("150")
+    await pw.expect(page.locator("#save-status")).to_have_text("Сохранено")
+    await duration.fill("0")
+    await change_engine(page, "yue2")
+    await pw.expect(duration).to_be_hidden()
+    async with page.expect_response(lambda r: r.request.method == "PUT" and "/api/drafts/" in r.url) as save:
+        await page.locator("#brief-lyrics").fill("Вечерний вальс")
+    assert (await save.value).ok and (await save.value).request.post_data_json["brief"]["duration"] == 150
+    await page.locator("#yue-mode").select_option("score")
+    async with page.expect_response("**/score") as plan:
+        await page.locator("#prepare-score").click()
+    assert (await plan.value).ok and (await plan.value).request.post_data_json["brief"]["duration"] == 150
+    await page.reload()
+    await pw.expect(page.locator("#score-estimate")).to_contain_text("0:08")
+    await change_engine(page, "ace_step")
+    await pw.expect(duration).to_be_visible()
+    await pw.expect(duration).to_have_value("0")
+    await duration.fill("170")
+    await pw.expect(page.locator("#save-status")).to_have_text("Сохранено")
+    await page.reload()
+    await pw.expect(duration).to_have_value("170")
+
+    pending = asyncio.Event()
+    resume = asyncio.Event()
+
+    async def hold_valid_save(route):
+        if route.request.method == "PUT" and route.request.post_data_json["brief"]["duration"] == 180:
+            pending.set()
+            await resume.wait()
+        await route.continue_()
+
+    await page.route("**/api/drafts/*", hold_valid_save)
+    await duration.fill("180")
+    try:
+        await asyncio.wait_for(pending.wait(), 5)
+        await duration.fill("601")
+        await change_engine(page, "yue2")
+        await pw.expect(duration).to_be_hidden()
+        upstream.finish_track.set()
+        async with page.expect_response("**/approve") as approval:
+            await page.locator("#approve-draft").click()
+            resume.set()
+    finally:
+        resume.set()
+    assert (await approval.value).ok and (await approval.value).request.post_data_json["brief"]["duration"] == 180
