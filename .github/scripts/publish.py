@@ -119,7 +119,8 @@ def main():
     if stable and not DOCKER_TAG.fullmatch(ref):
         raise SystemExit("The version exceeds the 128-character Docker tag limit")
 
-    image = env["IMAGE"]
+    # GitHub keeps repository name casing, while OCI repository paths must be lowercase.
+    image = env["IMAGE"].lower()
     head = output("git", "rev-parse", "HEAD")
     subprocess.run(["docker", "login", "ghcr.io", "-u", env["GITHUB_ACTOR"], "--password-stdin"],
                    input=env["GH_TOKEN"], text=True, check=True)

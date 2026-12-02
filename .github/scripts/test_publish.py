@@ -41,7 +41,7 @@ class PublicationTests(unittest.TestCase):
             ("branch", "main", "", "abc", [], None),
         ]:
             env = {"GITHUB_REF_TYPE": ref_type, "GITHUB_REF_NAME": ref, "GITHUB_REF": f"refs/{ref_type}s/{ref}",
-                   "IMAGE": image, "GITHUB_ACTOR": "test",
+                   "IMAGE": "ghcr.io/Test/Panel", "GITHUB_ACTOR": "test",
                    "GITHUB_SERVER_URL": "https://example.test", "GITHUB_REPOSITORY": "test/panel",
                    "GITHUB_RUN_NUMBER": "30", "GH_TOKEN": "test"}
             with (self.subTest(ref=ref, published=published, head=head), patch.dict(os.environ, env),

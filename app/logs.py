@@ -28,7 +28,7 @@ def log_startup() -> None:
     version = os.getenv("PANEL_BUILD_VERSION")
     if not version:
         try:
-            version = metadata.version("ace-step-custom-ui")
+            version = metadata.version("musicgen-custom-ui")
         except metadata.PackageNotFoundError:
             version = "из исходников"
     commit = os.getenv("PANEL_BUILD_COMMIT") or "не указан при сборке"
