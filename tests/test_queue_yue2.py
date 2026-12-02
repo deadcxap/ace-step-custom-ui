@@ -1,6 +1,11 @@
 """Both engines share one durable execution slot across private studios."""
 
 import asyncio
+import base64
+import io
+import json
+import shutil
+import wave
 from types import SimpleNamespace
 
 import httpx
@@ -138,6 +143,32 @@ async def test_local_recovery_after_interruption_before_or_after_complete_respon
         assert not yue.sent
         restarted.delete(key)
         assert not list(restarted.staging.iterdir()) and not list(restarted.tracks.iterdir())
+
+
+@pytest.mark.skipif(not shutil.which("ffmpeg"), reason="FFmpeg is required for local transcoding")
+async def test_restart_finishes_a_downloaded_yue_result_without_any_generator(tmp_path):
+    queue = yue_queue(tmp_path, YueGenerator())
+    score = "X:1\nM:4/4\nQ:1/4=100\nK:C\n"
+    queue.enqueue("complete", "Готовый ответ", BRIEF, abc=score)
+    queue.enqueue("next", "Следующая заявка", BRIEF)
+    row, fresh = queue._next()
+    assert fresh
+    wav = io.BytesIO()
+    with wave.open(wav, "wb") as stream:
+        stream.setparams((2, 2, 48000, 0, "NONE", "not compressed"))
+        stream.writeframes(bytes(48000))
+    data = {"audio": base64.b64encode(wav.getvalue()).decode()}
+    (queue.staging / f"{row['seq']}.json").write_text(json.dumps(data))
+
+    restarted = Queue(tmp_path, None)
+    restarted._recover_files()
+    assert restarted.state()[0]["stage"] == "Сохраняем FLAC и партитуру"
+    await restarted._step()
+    assert restarted.media("complete").read_bytes().startswith(b"fLaC")
+    assert restarted.score("complete").read_text() == score
+    assert (await restarted.history_detail("complete"))["duration_seconds"] == pytest.approx(.25)
+    await restarted._step()
+    assert restarted.state()[1]["status"] == "queued" and not restarted.uncertain()
 
 
 async def test_offline_gate_and_cross_studio_configuration_pinning(tmp_path):

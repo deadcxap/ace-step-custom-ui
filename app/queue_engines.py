@@ -7,7 +7,7 @@ import re
 import sqlite3
 
 from app.clients.ace_step import AceError, AceOffline, SubmissionUncertain, generation_payload
-from app.clients.yue2 import YueError, YueOffline, YueUncertain
+from app.clients.yue2 import Yue2, YueError, YueOffline, YueUncertain
 
 
 TIMEOUT = "Генерация длится больше 3 минут. Проверьте ACE-Step. Следующая заявка ждёт."
@@ -168,8 +168,11 @@ class YueGeneration:
                 self.queue._ended(row, str(exc))
                 return
         if not response.is_file():
-            # A previous worker persisted its intent, but left no complete HTTP response.
-            self.interrupted(row)
+            if row["status"] == "finishing":
+                self.queue._ended(row, "Не найден сохранённый ответ YuE2.")
+            else:
+                # A previous worker persisted its intent, but left no complete HTTP response.
+                self.interrupted(row)
             return
         if row["status"] != "finishing":
             self.queue._update(row, status="finishing", stage="Сохраняем FLAC и партитуру", error=None)
@@ -180,10 +183,11 @@ class YueGeneration:
             # YuE2 does not echo the supplied score on every render. The job snapshot
             # keeps the exact approved edits even when encoding resumes after a restart.
             options = self._saved_payload(row)["request"]["options"]
+            encode = self.client.finish if self.client is not None else Yue2.finish
             if "abc" in options:
-                duration = await self.client.finish(response, flac, score, supplied_score=options["abc"])
+                duration = await encode(response, flac, score, supplied_score=options["abc"])
             else:
-                duration = await self.client.finish(response, flac, score)
+                duration = await encode(response, flac, score)
         except (YueError, OSError, TimeoutError) as exc:
             self.queue._ended(row, str(exc) if isinstance(exc, YueError) else "Не удалось сохранить трек YuE2.")
             flac.unlink(missing_ok=True)

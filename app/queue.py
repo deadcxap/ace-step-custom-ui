@@ -317,7 +317,8 @@ class Queue:
                     # Keep the warning timely even during a pending network request.
                     job.update(status="timed_out", stage=TIMEOUT, error=TIMEOUT, progress=None)
                     since = deadline
-            if mismatch and job["status"] in {"running", "timed_out", "finishing"}:
+            local_finishing = job["engine"] == "yue2" and job["status"] == "finishing"
+            if mismatch and not local_finishing and job["status"] in {"running", "timed_out", "finishing"}:
                 job.update(stage=restore, error=restore, progress=None)
             job["last_response_seconds"] = None
             if ace and job["status"] in {"running", "timed_out", "finishing"} and since is not None and now - since > 30:
@@ -500,7 +501,7 @@ class Queue:
         with self._db() as db:
             return db.execute(f"SELECT engine, ace_config FROM jobs WHERE status IN {ACTIVE}").fetchone()
 
-    def _next(self) -> tuple[sqlite3.Row | None, bool]:
+    def _next(self, *, start_queued: bool = True) -> tuple[sqlite3.Row | None, bool]:
         with self._db() as db:
             db.execute("BEGIN IMMEDIATE")
             current = db.execute(f"SELECT * FROM jobs WHERE status IN {ACTIVE}").fetchone()
@@ -508,7 +509,7 @@ class Queue:
                 if current["ace_config"] is None and current["engine"] == self.engine_name and self.configuration_id:
                     db.execute("UPDATE jobs SET ace_config=? WHERE seq=?", (self.configuration_id, current["seq"]))
                 return current, False
-            if self._plan_holds_slot(db):
+            if self._plan_holds_slot(db) or not start_queued:
                 return None, False
             first = db.execute("SELECT seq, engine, ace_config FROM jobs WHERE status='queued' ORDER BY seq LIMIT 1").fetchone()
             if not first or not self._matches(first["engine"], first["ace_config"]):
@@ -562,14 +563,17 @@ class Queue:
 
     async def _step(self):
         async with self.step_lock:
-            if self.engine_client is None:
-                return
-            row, fresh = self._next()
+            row, fresh = self._next(start_queued=self.engine_client is not None)
             if row is None or row["status"] == "uncertain":
                 return
-            if not self._matches(row["engine"], row["ace_config"]):
+            runner = self.engine
+            if row["engine"] == "yue2" and row["status"] == "finishing":
+                # The completed HTTP response is on disk; encoding requires no GPU or endpoint.
+                if self.engine_name != "yue2":
+                    runner = YueGeneration(self, None)
+            elif self.engine_client is None or not self._matches(row["engine"], row["ace_config"]):
                 return
-            await self.engine.advance(row, fresh)
+            await runner.advance(row, fresh)
 
     async def run(self) -> None:
         # An overlapping application restart must not create two submitters.
