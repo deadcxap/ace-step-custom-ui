@@ -421,6 +421,7 @@ el("prepare-score").addEventListener("click", async () => {
     preparingScore = false;
     setDraftBusy(false);
     renderEngineControls();
+    if (selectedDraft === id && !el("score-preview").hidden) el("score-tempo").focus();
   }
 });
 el("request").value = readCache("studio.request") || "";

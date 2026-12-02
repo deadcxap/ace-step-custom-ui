@@ -3,15 +3,19 @@
 // Keep adjustments tied to the exact score. The server owns the score and validates it on approval.
 function createYueScoreEditor(onChange) {
   const section = el("yue-score");
-  const mode = el("yue-mode");
   const tempo = el("score-tempo");
   const trim = el("score-trim");
+  const plurals = new Intl.PluralRules("ru");
+  function barCount(count) {
+    const forms = {one: "такт", few: "такта", many: "тактов"};
+    return count + " " + forms[plurals.select(count)];
+  }
   let draftId = null;
   let score = null;
 
   function remember() {
     if (draftId) cache("studio.score." + draftId, {
-      mode: mode.value, scoreId: score?.id, tempo: tempo.value, trim: trim.value,
+      scoreId: score?.id, tempo: tempo.value, trim: trim.value,
     });
   }
   section.addEventListener("input", event => {
@@ -23,8 +27,6 @@ function createYueScoreEditor(onChange) {
   function open(draft) {
     draftId = draft?.id;
     score = null;
-    const saved = draft && readCache("studio.score." + draftId);
-    mode.value = saved?.mode || (draft?.score ? "score" : "direct");
   }
   function sync(draft, brief) {
     // A session-cached edit can be newer than the score attached to the server's draft.
@@ -40,39 +42,55 @@ function createYueScoreEditor(onChange) {
     const hint = el("score-tempo-hint");
     hint.hidden = score.tempo >= 30 && score.tempo <= 300;
     hint.textContent = hint.hidden ? "" : `Можно оставить исходный темп ${score.tempo} BPM или выбрать от 30 до 300 BPM.`;
-    trim.replaceChildren(...Array.from({length: score.intro_blocks + 1}, (_, count) => new Option(String(count), String(count))));
-    trim.value = same && Number(saved.trim) <= score.intro_blocks ? saved.trim : "0";
+    const options = [new Option("Оставить целиком", "0")];
+    let removed = 0;
+    for (const bars of score.bars_per_intro_block) {
+      removed += bars;
+      if (removed >= score.bars) break;
+      options.push(new Option(barCount(removed), String(options.length)));
+    }
+    trim.replaceChildren(...options);
+    if (same && options.some(option => option.value === saved.trim)) trim.value = saved.trim;
+    el("score-trim-field").hidden = options.length === 1;
   }
   function render(enabled, issue, preparing) {
     section.hidden = !enabled;
-    const planning = enabled && mode.value === "score";
-    el("score-planning").hidden = !planning;
-    el("yue-direct-hint").hidden = planning;
+    el("generation-actions").classList.toggle("score-actions", enabled);
+    const approve = el("approve-draft");
+    const title = enabled ? "2. Генерация трека" : "Подтвердить и в очередь";
+    if (approve.textContent !== title) approve.textContent = title;
+    el("yue-direct-hint").hidden = preparing || Boolean(score);
     const preview = el("score-preview");
-    preview.hidden = !planning || !score;
+    preview.hidden = !enabled || !score;
     preview.disabled = preview.hidden;
     const prepare = el("prepare-score");
-    prepare.hidden = Boolean(score) || preparing;
-    prepare.disabled = !planning || Boolean(issue) || preparing;
-    message("score-progress", preparing ? "YuE2 готовит партитуру…" : "");
-    if (!planning) return "";
-    if (!score) return preparing ? "" : "Подготовьте партитуру перед отправкой в очередь.";
+    prepare.hidden = !enabled;
+    prepare.disabled = Boolean(score) || Boolean(issue) || preparing;
+    el("score-progress").hidden = !preparing;
+    if (preview.hidden) return "";
     const bpm = tempo.valueAsNumber;
     tempo.min = bpm === score.tempo && bpm < 30 ? bpm : 30;
     tempo.max = bpm === score.tempo && bpm > 300 ? bpm : 300;
+    const intro = score.bars_per_intro_block.reduce((sum, bars) => sum + bars, 0);
     const removed = score.bars_per_intro_block.slice(0, Number(trim.value)).reduce((sum, bars) => sum + bars, 0);
     const bars = score.bars - removed;
-    const duration = bars * score.beats_per_bar * 60 / bpm;
-    const valid = tempo.validity.valid && Number.isFinite(duration) && duration > 0;
-    const estimate = "Размер " + score.meter + " · Тактов " + bars +
-      " · Расчётная длительность " + (valid ? songTime(duration) : "—");
+    const secondsPerBar = score.beats_per_bar * 60 / bpm;
+    const valid = tempo.validity.valid && Number.isFinite(secondsPerBar) && secondsPerBar > 0;
+    let introSummary = "Вступления нет";
+    if (intro) {
+      introSummary = "Вступление — " + barCount(intro);
+      if (removed) introSummary += ". Останется " + barCount(intro - removed);
+      if (valid) introSummary += " (" + songTime((intro - removed) * secondsPerBar) + ")";
+    }
+    el("score-intro-summary").textContent = introSummary;
+    const estimate = "Тактов " + bars + " · Расчётная длительность " + (valid ? songTime(bars * secondsPerBar) : "—");
     if (el("score-estimate").textContent !== estimate) el("score-estimate").textContent = estimate;
     return valid ? "" : "Проверьте темп и число блоков вступления.";
   }
   return {
     open, sync, render,
     selection() {
-      if (mode.value !== "score" || !score) return null;
+      if (!score) return null;
       return {id: score.id, tempo: tempo.valueAsNumber, trim_intro_blocks: Number(trim.value)};
     },
   };

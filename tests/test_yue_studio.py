@@ -80,7 +80,6 @@ async def test_keep_native_tempo_outside_manual_range(studio, upstream, original
     await studio.reload()
     await studio.locator("#request").fill("Песня в исходном темпе")
     await studio.locator("#create-draft").click()
-    await studio.locator("#yue-mode").select_option("score")
     await studio.locator("#prepare-score").click()
     tempo = studio.locator("#score-tempo")
     approve = studio.locator("#approve-draft")
@@ -107,6 +106,7 @@ async def test_keep_native_tempo_outside_manual_range(studio, upstream, original
 
 async def test_score_preview_edits_private_draft_and_publishes_playable_track(studio, upstream):
     page = studio
+    upstream.score = ABC.replace("% verse", "[V:Vocal] z | z | z |\n[V:Ins] C | C | C |\n% verse")
     await change_engine(page, "yue2")
     await page.reload()
     await pw.expect(page.locator("#active-engine")).to_contain_text("YuE2")
@@ -115,33 +115,53 @@ async def test_score_preview_edits_private_draft_and_publishes_playable_track(st
     await page.keyboard.press("Escape")
     await page.locator("#request").fill("Кошачий вальс")
     await page.locator("#create-draft").click()
-    await pw.expect(page.locator("#yue-mode")).to_have_value("direct")
+    prepare = page.get_by_role("button", name="1. Генерация партитуры", exact=True)
+    render = page.get_by_role("button", name="2. Генерация трека", exact=True)
+    await pw.expect(prepare).to_be_enabled()
+    await pw.expect(render).to_be_enabled()
+    await pw.expect(page.locator("#yue-mode")).to_have_count(0)
     await pw.expect(page.locator("#open-reference")).to_be_hidden()
-    await page.locator("#yue-mode").select_option("score")
-    await pw.expect(page.locator("#approve-draft")).to_be_disabled()
-    await page.locator("#prepare-score").click()
-    await pw.expect(page.locator("#score-estimate")).to_contain_text("Размер 6/8 · Тактов 4 · Расчётная длительность 0:08")
+    await pw.expect(page.locator("#score-preview")).to_be_hidden()
+    for width in (960, 360):
+        await page.set_viewport_size({"width": width, "height": 800})
+        first, second = await asyncio.gather(prepare.bounding_box(), render.bounding_box())
+        assert first["x"] + first["width"] <= second["x"] + 1
+        assert max(first["y"], second["y"]) < min(first["y"] + first["height"], second["y"] + second["height"])
+        assert second["x"] + second["width"] <= width
+    await prepare.click()
+    await pw.expect(page.locator("#score-preview")).to_be_visible()
+    await pw.expect(page.locator("#score-tempo")).to_be_focused()
+    await pw.expect(render).to_be_enabled()
+    await pw.expect(page.locator("#score-estimate")).to_contain_text("Тактов 7 · Расчётная длительность 0:14")
+    await pw.expect(page.locator("#score-preview")).not_to_contain_text("Размер")
+    intro = page.locator("#score-intro-summary")
+    trim = page.locator("#score-trim")
+    await pw.expect(intro).to_have_text("Вступление — 5 тактов (0:10)")
+    await pw.expect(trim.locator("option")).to_have_text(["Оставить целиком", "2 такта", "5 тактов"])
+    await trim.select_option("1")
+    await pw.expect(intro).to_have_text("Вступление — 5 тактов. Останется 3 такта (0:06)")
     await page.locator("#score-tempo").fill("120")
-    await page.locator("#score-trim").select_option("1")
-    await pw.expect(page.locator("#score-estimate")).to_contain_text("Тактов 2 · Расчётная длительность 0:03")
+    await trim.select_option("2")
+    await pw.expect(intro).to_have_text("Вступление — 5 тактов. Останется 0 тактов (0:00)")
+    await pw.expect(page.locator("#score-estimate")).to_contain_text("0:03")
     await page.reload()
     await pw.expect(page.locator("#score-tempo")).to_have_value("120")
-    await pw.expect(page.locator("#score-trim")).to_have_value("1")
+    await pw.expect(trim).to_have_value("2")
 
     await page.locator("#brief-style").fill("slow jazz")
     await pw.expect(page.locator("#score-preview")).to_be_hidden()
-    await pw.expect(page.locator("#approve-draft")).to_be_disabled()
+    await pw.expect(render).to_be_enabled()
     await page.locator("#prepare-score").click()
     await pw.expect(page.locator("#score-tempo")).to_have_value("90")
     await page.locator("#score-tempo").fill("120")
-    await page.locator("#score-trim").select_option("1")
+    await trim.select_option("2")
     lyrics = await page.locator("#brief-lyrics").input_value()
     try:
         async with page.expect_request("**/approve") as approval:
             await page.locator("#approve-draft").click()
         payload = (await approval.value).post_data_json
         assert payload["expected_engine"] == "yue2"
-        assert payload["score"]["tempo"] == 120 and payload["score"]["trim_intro_blocks"] == 1
+        assert payload["score"]["tempo"] == 120 and payload["score"]["trim_intro_blocks"] == 2
         await pw.expect(page.locator("#jobs")).to_contain_text("Прошло", timeout=10000)
         await pw.expect(page.locator("#jobs progress")).to_have_count(0)
         await page.locator(".history-row summary").click()
@@ -158,6 +178,25 @@ async def test_score_preview_edits_private_draft_and_publishes_playable_track(st
     await pw.expect(page.locator("#player-lyrics-content")).to_contain_text("Кот проспал")
     assert [r["options"].get("stop_after") for r in upstream.yue_requests] == ["abc", "abc", None]
     assert upstream.yue_requests[-1]["lyrics"] == lyrics
+
+
+async def test_score_without_intro_hides_trim_and_can_render(studio, upstream):
+    upstream.score = ABC[:ABC.index("% intro")] + ABC[ABC.index("% verse"):]
+    upstream.finish_track.set()
+    await change_engine(studio, "yue2")
+    await studio.reload()
+    await studio.locator("#request").fill("Песня с первого такта")
+    await studio.locator("#create-draft").click()
+    await studio.locator("#prepare-score").click()
+    await pw.expect(studio.locator("#score-preview")).to_be_visible()
+    await pw.expect(studio.locator("#score-trim")).to_be_hidden()
+    await pw.expect(studio.locator("#score-intro-summary")).to_have_text("Вступления нет")
+    await pw.expect(studio.locator("#score-estimate")).to_contain_text("0:04")
+    async with studio.expect_request("**/approve") as approval:
+        await studio.locator("#approve-draft").click()
+    assert (await approval.value).post_data_json["score"]["trim_intro_blocks"] == 0
+    await pw.expect(studio.locator(".history-listen")).to_be_visible(timeout=10000)
+    assert upstream.yue_requests[-1]["options"]["abc"] == upstream.score
 
 
 async def test_engine_switch_preserves_incompatible_ace_draft_fields(studio, upstream):
@@ -208,7 +247,6 @@ async def test_offline_generator_keeps_lyrics_editable_and_blocks_planning_and_a
     await pw.expect(page.locator("#approve-draft")).to_be_disabled()
     await page.locator("#brief-lyrics").fill("Пишем слова и сохраняем")
     await pw.expect(page.locator("#save-status")).to_have_text("Сохранено")
-    await page.locator("#yue-mode").select_option("score")
     await pw.expect(page.locator("#prepare-score")).to_be_disabled()
     assert not upstream.yue_requests
 
@@ -226,7 +264,6 @@ async def test_hidden_unfinished_ace_duration_can_be_recovered_after_yue_saves_a
     async with page.expect_response(lambda r: r.request.method == "PUT" and "/api/drafts/" in r.url) as save:
         await page.locator("#brief-lyrics").fill("Вечерний вальс")
     assert (await save.value).ok and (await save.value).request.post_data_json["brief"]["duration"] == 150
-    await page.locator("#yue-mode").select_option("score")
     async with page.expect_response("**/score") as plan:
         await page.locator("#prepare-score").click()
     assert (await plan.value).ok and (await plan.value).request.post_data_json["brief"]["duration"] == 150

@@ -77,25 +77,25 @@
             <div class="reference-row" id="reference-row"><button type="button" id="open-reference" aria-haspopup="dialog" aria-controls="reference-dialog">Аудиореференс</button><span class="hint" id="ref-label" hidden></span><button type="button" id="remove-reference" class="text-btn" aria-label="Убрать аудиореференс" hidden>Убрать</button></div>
             <p id="missing-reference" class="hint" hidden>Исходный фрагмент недоступен. Прикрепите аудиореференс заново или продолжите без него.</p>
             <div id="yue-score" class="score-editor stack" hidden>
-              <label>Способ генерации YuE2<select id="yue-mode">
-                <option value="direct">Сразу создать трек</option><option value="score">Сначала подготовить партитуру</option>
-              </select></label>
-              <p id="yue-direct-hint" class="hint">Длительность и размер определит генератор. Для настройки темпа и вступления выберите партитуру.</p>
-              <div id="score-planning" class="stack" hidden>
-                <button id="prepare-score" type="button">Подготовить партитуру</button>
-                <span class="hint" id="score-progress" role="status"></span>
-                <fieldset id="score-preview" class="stack" hidden disabled>
-                  <div class="score-params">
-                    <label>Темп партитуры, BPM<input id="score-tempo" type="number" min="30" max="300" step="1" required aria-describedby="score-tempo-hint"></label>
-                    <label>Убрать блоков вступления<select id="score-trim"></select></label>
-                  </div>
-                  <p class="hint" id="score-tempo-hint" hidden></p>
-                  <p class="meta" id="score-estimate" role="status"></p>
-                </fieldset>
-              </div>
+              <p id="yue-direct-hint" class="hint">Можно сразу создать трек. Партитура позволяет заранее настроить темп и сократить вступление.</p>
+              <span class="hint" id="score-progress" role="status" hidden>YuE2 готовит партитуру…</span>
+              <fieldset id="score-preview" class="stack" hidden disabled>
+                <legend>Партитура готова</legend>
+                <p class="meta" id="score-intro-summary"></p>
+                <div class="score-params">
+                  <label>Темп партитуры, BPM<input id="score-tempo" type="number" min="30" max="300" step="1" required aria-describedby="score-tempo-hint"></label>
+                  <label id="score-trim-field">Убрать из вступления<select id="score-trim" aria-describedby="score-intro-summary"></select></label>
+                </div>
+                <p class="hint" id="score-tempo-hint" hidden></p>
+                <p class="meta" id="score-estimate" role="status"></p>
+              </fieldset>
             </div>
             <p class="hint" id="generation-blocker" role="status" hidden></p>
-            <div class="actions"><fieldset id="approve-access"><button class="primary" id="approve-draft" type="submit">Подтвердить и в очередь</button></fieldset>
+            <div class="actions">
+              <div id="generation-actions">
+                <button id="prepare-score" type="button" aria-controls="score-preview" hidden>1. Генерация партитуры</button>
+                <fieldset id="approve-access"><button class="primary" id="approve-draft" type="submit">Подтвердить и в очередь</button></fieldset>
+              </div>
               <button type="button" id="regen-draft">Пересоздать</button><button type="button" id="discard-draft" class="text-btn">Отбросить</button></div>
           </fieldset></form>
         </section>
