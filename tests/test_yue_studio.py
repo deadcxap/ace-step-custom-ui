@@ -193,7 +193,7 @@ async def test_score_preview_edits_private_draft_and_publishes_playable_track(st
 
 async def test_score_without_intro_hides_trim_and_can_render(studio, upstream):
     verse = ABC[:ABC.index("% intro")] + ABC[ABC.index("% verse"):]
-    upstream.score = verse.replace("6/8", "7/8").replace("12", "14")
+    upstream.score = verse.replace("6/8", "7/8").replace("A12", "A8-A6").replace("C12", "C8-C6")
     upstream.finish_track.set()
     await change_engine(studio, "yue2")
     await studio.reload()
