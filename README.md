@@ -53,7 +53,7 @@
 
 ## Развёртывание через Docker
 
-Для панели нужен один контейнер. Compose и шаблон Unraid используют `ghcr.io/deadcxap/musicgen-custom-ui:latest`. Этот тег указывает на старшую опубликованную версию. Чтобы закрепить версию 1.8.0, укажите `ghcr.io/deadcxap/musicgen-custom-ui:v1.8.0`.
+Для панели нужен один контейнер. Compose и шаблон Unraid используют `ghcr.io/deadcxap/musicgen-custom-ui:latest`. Этот тег указывает на старшую опубликованную версию. Чтобы закрепить версию 1.8.1, укажите `ghcr.io/deadcxap/musicgen-custom-ui:v1.8.1`.
 
 1. Сохраните `compose.yaml` и `.env.example` в одном каталоге на Docker-хосте. Создайте там `.env` по примеру. Для первого входа задайте `ADMIN_USERNAME` и `ADMIN_PASSWORD`. Подключение к выбранному генератору и OpenRouter можно настроить здесь или позже в глобальных настройках. Адрес активного генератора должен быть доступен из контейнера. [Пример настроек](.env.example)
 2. Из этого каталога выполните `docker compose pull` и `docker compose up -d`.
