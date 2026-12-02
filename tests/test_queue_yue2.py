@@ -1,0 +1,199 @@
+"""Both engines share one durable execution slot across private studios."""
+
+import asyncio
+from types import SimpleNamespace
+
+import pytest
+
+import app.queue as queue_module
+from app.clients.yue2 import Yue2, YueError, YueUncertain
+from app.queue import Queue
+from tests.test_queue import BRIEF, Generator
+
+
+class YueGenerator(Yue2):
+    def __init__(self, url="http://yue.test"):
+        super().__init__(None, url)
+        self.sent = []
+        self.failure = None
+        self.gate = None
+
+    async def generate(self, payload, response_path):
+        self.sent.append(payload)
+        if self.gate is not None:
+            await self.gate.wait()
+        if self.failure:
+            raise self.failure
+        response_path.write_text("a complete reply")
+
+    async def finish(self, response_path, audio_path, score_path):
+        assert response_path.read_text() == "a complete reply"
+        audio_path.write_bytes(b"test FLAC")
+        score_path.write_text("X:1")
+        return 12.5
+
+
+def yue_queue(tmp_path, generator):
+    queue = Queue(tmp_path, None)
+    queue.configure_engine("yue2", generator)
+    return queue
+
+
+async def test_yue_synchronous_request_time_and_durable_local_finishing(tmp_path, monkeypatch):
+    yue = YueGenerator()
+    yue.gate = asyncio.Event()
+    queue = yue_queue(tmp_path, yue)
+    now = 1000
+    monkeypatch.setattr(queue_module, "time", SimpleNamespace(time=lambda: now))
+    queue.enqueue("song", "Первая", BRIEF, abc="X:1", seed=55, owner="dj")
+    queue.enqueue("other", "Вторая", BRIEF)
+    work = asyncio.create_task(queue._step())
+    await asyncio.sleep(0)
+    try:
+        assert len(yue.sent) == 1
+        assert yue.sent[0]["request"]["seed"] == 55 and yue.sent[0]["request"]["options"]["abc"] == "X:1"
+        now += 183
+        job, = queue.state("dj")
+        assert (job["status"], job["elapsed_seconds"], job["progress"]) == ("running", 183, None)
+        assert job["engine"] == "yue2" and job["last_response_seconds"] is None
+        assert queue.state()[0]["status"] == "queued"
+        assert not queue.uncertain()
+        with pytest.raises(ValueError):
+            queue.release_uncertain("job-song")
+    finally:
+        yue.gate.set()
+        await work
+
+    # A kill immediately after download leaves the response ready to encode without another POST.
+    resumed = yue_queue(tmp_path, yue)
+    resumed._recover_files()
+    await resumed._step()
+    assert len(yue.sent) == 1
+    assert resumed.media("song", "dj").suffix == ".flac" and resumed.score("song", "dj").read_text() == "X:1"
+    assert resumed.media("song") is None and resumed.score("song") is None
+    detail = await resumed.history_detail("song", "dj")
+    assert detail["engine"] == "yue2" and detail["has_score"] and detail["duration_seconds"] == 12.5
+    assert detail["lyrics"] == BRIEF["lyrics"] and detail["payload"] == yue.sent[0]
+    assert not list(resumed.staging.iterdir())
+    resumed.clear_history("dj")
+    assert not list(resumed.tracks.iterdir()) and resumed.busy()
+    await resumed._step()
+    assert len(yue.sent) == 2
+
+
+async def test_acknowledged_error_and_uncertainty_have_different_recovery(tmp_path):
+    yue = YueGenerator()
+    queue = yue_queue(tmp_path, yue)
+    for name in ("bad", "lost", "next"):
+        queue.enqueue(name, name, BRIEF)
+    yue.failure = YueError("Запрос отклонён")
+    await queue._step()
+    assert queue.state()[0]["status"] == "failed"
+    yue.failure = YueUncertain("Обрыв")
+    await queue._step()
+    assert queue.state()[1]["status"] == "uncertain" and not queue.state()[1]["deletable"]
+    restarted = yue_queue(tmp_path, yue)
+    restarted._recover_files()
+    await restarted._step()
+    assert len(yue.sent) == 2
+    assert restarted.uncertain() and restarted.busy()
+    with pytest.raises(ValueError):
+        restarted.release_uncertain("job-bad")
+    with pytest.raises(ValueError):
+        restarted.delete("lost")
+    restarted.release_uncertain(restarted.uncertain_token())
+    assert restarted.state()[1]["status"] == "failed"
+    with pytest.raises(ValueError):
+        restarted.release_uncertain("job-lost")
+    yue.failure = None
+    await restarted._step()
+    assert len(yue.sent) == 3
+
+
+async def test_local_recovery_after_interruption_before_or_after_complete_response(tmp_path):
+    yue = YueGenerator()
+    for key, complete in [("interrupted", False), ("finished", True)]:
+        queue = yue_queue(tmp_path, yue)
+        queue.enqueue(key, key, BRIEF)
+        row, fresh = queue._next()
+        assert fresh
+        response = queue.staging / f"{row['seq']}.json"
+        if complete:
+            response.write_text("a complete reply")
+        else:
+            response.with_suffix(".json.partial").write_text("trunc")
+        restarted = yue_queue(tmp_path, yue)
+        restarted._recover_files()
+        await restarted._step()
+        if complete:
+            assert restarted.media(key).read_bytes() == b"test FLAC"
+        else:
+            assert restarted.uncertain_token() == "job-" + key
+            restarted.release_uncertain(restarted.uncertain_token())
+        assert not yue.sent
+        restarted.delete(key)
+        assert not list(restarted.staging.iterdir()) and not list(restarted.tracks.iterdir())
+
+
+async def test_offline_gate_and_cross_studio_configuration_pinning(tmp_path):
+    yue = YueGenerator()
+    queue = yue_queue(tmp_path, yue)
+    probed = []
+    queue.can_submit = lambda: probed.append(True) or False
+    await queue._step()
+    assert not probed
+    queue.enqueue("key", "Заказ", BRIEF, owner="other")
+    await queue._step()
+    assert probed and not yue.sent and queue.state("other")[0]["status"] == "queued"
+    assert queue.required_configuration() == {"engine": "yue2", "configuration_id": yue.configuration_id}
+    for engine, client in [("ace_step", Generator()), ("yue2", YueGenerator("http://different.test"))]:
+        resumed = Queue(tmp_path, None)
+        resumed.configure_engine(engine, client)
+        await resumed._step()
+        assert resumed.state("other")[0]["status"] == "queued"
+        with pytest.raises(ValueError, match="Восстановите"):
+            resumed.enqueue("no-redirect", "Следующая", BRIEF)
+    queue.can_submit = lambda: True
+    await queue._step()
+    assert len(yue.sent) == 1
+
+
+async def test_plan_and_generation_share_one_persistent_gpu_slot(tmp_path):
+    yue = YueGenerator()
+    queue = yue_queue(tmp_path, yue)
+    other_process = yue_queue(tmp_path, yue)
+    async with queue.plan_slot():
+        assert other_process.busy() and not queue.uncertain()
+        with pytest.raises(ValueError, match="Дождитесь"):
+            async with other_process.plan_slot():
+                pytest.fail("A second planner acquired the GPU")
+        other_process._recover_files()
+        queue.enqueue("order", "Песня", BRIEF)
+        await other_process._step()
+        assert not other_process.uncertain() and not yue.sent
+    with pytest.raises(ValueError, match="Дождитесь"):
+        async with queue.plan_slot():
+            pytest.fail("The planner skipped an approved order")
+    await other_process._step()
+    await other_process._step()
+    assert not queue.busy() and len(yue.sent) == 1
+    with pytest.raises(YueError):
+        async with queue.plan_slot():
+            raise YueError("Rejected")
+    assert not queue.busy()
+    with pytest.raises(YueUncertain):
+        async with queue.plan_slot():
+            raise YueUncertain("Connection lost")
+    token = queue.uncertain_token()
+    assert token.startswith("plan-")
+    queue.release_uncertain(token)
+    assert not queue.busy()
+    # Persisted intent after a hard process kill: the process's OS lock was released.
+    with queue._db() as db:
+        db.execute("INSERT INTO gpu_plan VALUES(1,?,'running',?)", ("after-crash", yue.configuration_id))
+    other_process._recover_files()
+    assert queue.uncertain_token() == "plan-after-crash"
+    with pytest.raises(ValueError):
+        queue.release_uncertain(token)
+    queue.release_uncertain("plan-after-crash")
+    assert not queue.busy()
