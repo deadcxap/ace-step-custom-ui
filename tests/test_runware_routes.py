@@ -1,0 +1,86 @@
+import asyncio
+import json
+
+import httpx
+
+from app.config import Settings
+from app.main import create_app
+from tests.fakes import FakeServices, test_audio_flac as sample_flac
+
+
+async def test_cloud_draft_approval_history_and_download_use_studio_permissions(tmp_path, monkeypatch):
+    router = FakeServices()
+    prompts, submissions = [], []
+    private_url = "https://am.runware.ai/audio/private-test-track.flac"
+    audio_id = "86c34170-27d7-4e16-99b5-8080926661c7"
+
+    def upstream(request):
+        if request.url.host == "openrouter.ai":
+            if request.url.path.endswith("/chat/completions"):
+                body = json.loads(request.content)
+                if body["response_format"]["json_schema"]["name"] == "song_brief":
+                    prompts.append(body["messages"][0]["content"])
+            return router.handle(request)
+        if request.url.host == "api.runware.ai":
+            task, = json.loads(request.content)
+            submissions.append(task)
+            return httpx.Response(200, json={"data": [{"taskUUID": task["taskUUID"], "audioUUID": audio_id,
+                                                       "audioURL": private_url, "seed": 0, "cost": 0.0012}]})
+        assert str(request.url) == private_url and request.method == "GET"
+        assert "Authorization" not in request.headers
+        return httpx.Response(200, content=sample_flac())
+
+    config = Settings(tmp_path, "", "", "router-test", "example/songwriter", "admin", "local-admin",
+                      runware_key="local-cloud-secret", music_engine="runware")
+    monkeypatch.setattr("app.queue_engines.RUNWARE_FIRST_DOWNLOAD", 0)
+    app = create_app(config, transport=httpx.MockTransport(upstream), poll_interval=.02)
+    server = httpx.ASGITransport(app=app)
+    async with (app.router.lifespan_context(app),
+                httpx.AsyncClient(transport=server, base_url="http://panel.test") as admin,
+                httpx.AsyncClient(transport=server, base_url="http://panel.test") as artist,
+                httpx.AsyncClient(transport=server, base_url="http://panel.test") as visitor):
+        assert (await admin.post("/login", data={"username": "admin", "password": "local-admin"})).status_code == 303
+        for username, client in [("radio", artist), ("guest", visitor)]:
+            login = {"username": username, "password": "artist-password"}
+            (await admin.post("/api/admin/users", json=login)).raise_for_status()
+            assert (await client.post("/login", data=login)).status_code == 303
+
+        draft = (await artist.post("/api/drafts", json={"request": "Песня про поезд"})).raise_for_status().json()
+        draft_path = "/api/drafts/" + draft["id"]
+        updated = (await artist.post(draft_path + "/regenerate")).raise_for_status().json()
+        assert len(prompts) == 2 and all("3000" in prompt and "Runware" in prompt for prompt in prompts)
+        approval = {"expected_engine": "runware", "brief": updated["brief"]}
+        invalid = {**approval, "brief": {**updated["brief"], "lyrics": "🎵" * 3001}}
+        assert (await artist.post(draft_path + "/approve", json=invalid)).status_code == 400
+        assert (await artist.post(draft_path + "/approve", json={**approval, "reference_id": "clip"})).status_code == 422
+        assert (await artist.post(draft_path + "/approve", json={**approval, "expected_engine": "yue2"})).status_code == 409
+        assert not submissions
+        (await artist.post(draft_path + "/approve", json=approval)).raise_for_status()
+        # A browser can repeat the approval when its connection is interrupted.
+        (await artist.post(draft_path + "/approve", json=approval)).raise_for_status()
+        async with asyncio.timeout(6):
+            while True:
+                listing = (await artist.get("/api/state")).raise_for_status()
+                if listing.json()["jobs"][0]["status"] == "ready":
+                    break
+                await asyncio.sleep(.02)
+        task, = submissions
+        history = "/api/history/" + draft["id"]
+        for client in (artist, admin):
+            entry = (await client.get(history)).raise_for_status()
+            detail = entry.json()
+            assert detail["engine"] == "runware" and detail["payload"] == [task]
+            assert detail["lyrics"] == updated["brief"]["lyrics"] and detail["duration_seconds"] > 0
+            metadata = {"taskUUID": task["taskUUID"], "audioUUID": audio_id, "seed": 0}
+            if client is admin:
+                metadata["cost"] = 0.0012
+            assert detail["runware"] == metadata
+            for response in (entry, await client.get("/api/state")):
+                assert private_url not in response.text and config.runware_key not in response.text
+            audio = await client.get("/api/audio/" + draft["id"], headers={"Range": "bytes=0-3"})
+            assert (audio.status_code, audio.headers["content-type"], audio.content) == (206, "audio/flac", b"fLaC")
+            assert (await client.get(history + "/score")).status_code == 404
+        assert (await visitor.get(history)).status_code == 404
+        assert (await visitor.get("/api/audio/" + draft["id"])).status_code == 404
+        (await artist.delete(history)).raise_for_status()
+        assert (await admin.get(history)).status_code == 404
