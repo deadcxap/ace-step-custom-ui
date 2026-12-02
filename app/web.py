@@ -57,7 +57,8 @@ class DraftEdit(BaseModel):
 
 class ScoreSelection(BaseModel):
     id: str = Field(max_length=64)
-    tempo: int = Field(strict=True, ge=30, le=300)
+    # The saved score can retain its original tempo; edit_score validates any new value.
+    tempo: int = Field(strict=True, gt=0)
     trim_intro_blocks: int = Field(default=0, strict=True, ge=0)
 
 

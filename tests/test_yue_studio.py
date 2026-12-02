@@ -31,6 +31,7 @@ class YueServices(FakeServices):
         self.yue_requests = []
         self.finish_track = asyncio.Event()
         self.online = True
+        self.score = ABC
 
     def transport(self):
         return httpx.MockTransport(self.handle_yue)
@@ -47,7 +48,7 @@ class YueServices(FakeServices):
         assert request.url.path == "/v1/tasks/run"
         task = json.loads(request.content)["request"]
         self.yue_requests.append(task)
-        abc = task["options"].get("abc", ABC)
+        abc = task["options"].get("abc", self.score)
         result = {"artifacts": [{"id": "score", "kind": "custom", "payload": base64.b64encode(abc.encode()).decode()}]}
         if "stop_after" not in task["options"]:
             await self.finish_track.wait()
@@ -69,6 +70,39 @@ async def change_engine(page, engine):
         "MUSIC_ENGINE": engine, "YUE_API_URL": "http://yue.invalid",
     }})
     assert result.ok, await result.text()
+
+
+@pytest.mark.parametrize(("original", "outside"), [(24, 25), (320, 319)])
+async def test_keep_native_tempo_outside_manual_range(studio, upstream, original, outside):
+    upstream.score = ABC.replace("1/4=90", f"1/4={original}")
+    upstream.finish_track.set()
+    await change_engine(studio, "yue2")
+    await studio.reload()
+    await studio.locator("#request").fill("Песня в исходном темпе")
+    await studio.locator("#create-draft").click()
+    await studio.locator("#yue-mode").select_option("score")
+    await studio.locator("#prepare-score").click()
+    tempo = studio.locator("#score-tempo")
+    approve = studio.locator("#approve-draft")
+    await pw.expect(tempo).to_have_value(str(original))
+    await pw.expect(studio.locator("#score-tempo-hint")).to_contain_text(f"исходный темп {original} BPM")
+    await pw.expect(approve).to_be_enabled()
+    await tempo.fill(str(outside))
+    await pw.expect(approve).to_be_disabled()
+    assert not await tempo.evaluate("field => field.checkValidity()")
+    draft = (await (await studio.request.get("/api/state")).json())["drafts"][0]
+    invalid = await studio.request.post(f"/api/drafts/{draft['id']}/approve", data={
+        "brief": draft["brief"], "expected_engine": "yue2", "score": {"id": draft["score"]["id"], "tempo": outside},
+    })
+    assert invalid.status == 400
+    await tempo.fill("120")
+    await pw.expect(approve).to_be_enabled()
+    await tempo.fill(str(original))
+    async with studio.expect_response("**/approve") as approval:
+        await approve.click()
+    assert (await approval.value).ok
+    await pw.expect(studio.locator(".history-row .history-download")).to_be_visible(timeout=10000)
+    assert upstream.yue_requests[-1]["options"]["abc"] == upstream.score
 
 
 async def test_score_preview_edits_private_draft_and_publishes_playable_track(studio, upstream):

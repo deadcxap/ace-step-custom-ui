@@ -86,9 +86,10 @@
                 <span class="hint" id="score-progress" role="status"></span>
                 <fieldset id="score-preview" class="stack" hidden disabled>
                   <div class="score-params">
-                    <label>Темп партитуры, BPM<input id="score-tempo" type="number" min="30" max="300" step="1" required></label>
+                    <label>Темп партитуры, BPM<input id="score-tempo" type="number" min="30" max="300" step="1" required aria-describedby="score-tempo-hint"></label>
                     <label>Убрать блоков вступления<select id="score-trim"></select></label>
                   </div>
+                  <p class="hint" id="score-tempo-hint" hidden></p>
                   <p class="meta" id="score-estimate" role="status"></p>
                 </fieldset>
               </div>

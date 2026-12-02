@@ -37,6 +37,9 @@ function createYueScoreEditor(onChange) {
     const saved = readCache("studio.score." + draftId);
     const same = saved?.scoreId === score.id;
     tempo.value = same ? saved.tempo : score.tempo;
+    const hint = el("score-tempo-hint");
+    hint.hidden = score.tempo >= 30 && score.tempo <= 300;
+    hint.textContent = hint.hidden ? "" : `Можно оставить исходный темп ${score.tempo} BPM или выбрать от 30 до 300 BPM.`;
     trim.replaceChildren(...Array.from({length: score.intro_blocks + 1}, (_, count) => new Option(String(count), String(count))));
     trim.value = same && Number(saved.trim) <= score.intro_blocks ? saved.trim : "0";
   }
@@ -54,9 +57,12 @@ function createYueScoreEditor(onChange) {
     message("score-progress", preparing ? "YuE2 готовит партитуру…" : "");
     if (!planning) return "";
     if (!score) return preparing ? "" : "Подготовьте партитуру перед отправкой в очередь.";
+    const bpm = tempo.valueAsNumber;
+    tempo.min = bpm === score.tempo && bpm < 30 ? bpm : 30;
+    tempo.max = bpm === score.tempo && bpm > 300 ? bpm : 300;
     const removed = score.bars_per_intro_block.slice(0, Number(trim.value)).reduce((sum, bars) => sum + bars, 0);
     const bars = score.bars - removed;
-    const duration = bars * score.beats_per_bar * 60 / tempo.valueAsNumber;
+    const duration = bars * score.beats_per_bar * 60 / bpm;
     const valid = tempo.validity.valid && Number.isFinite(duration) && duration > 0;
     const estimate = "Размер " + score.meter + " · Тактов " + bars +
       " · Расчётная длительность " + (valid ? songTime(duration) : "—");
