@@ -48,3 +48,17 @@ def test_score_over_four_minutes_trims_exactly_six_four_bar_intro_blocks():
     meta = score_info(abc)
     assert meta['bars'] == 145 and meta['duration_seconds'] == pytest.approx(174)
     assert not meta['intro_blocks']
+
+
+def test_native_voice_headers_chords_and_multibar_rests():
+    head = ('X:1\nT:\nM:4/4\nL:1/16\nQ:1/4=96\n'
+            'V: Vocal clef=treble name="Vocal Melody" snm="Vocal"\n'
+            'V: Ins clef=treble name="Ins Melody" snm="Inst."\nK:D\n')
+    intro = '% intro\nV: Vocal\n"D"z16|"G"z16|"D"z16|"G"z16|\nV: Ins\nf16|d16|f16|d16|\n'
+    rest = '% verse\n' + ('V: Vocal\n"D"d16|"G"g16|"D"d16|"G"g16|\nV: Ins\nZ4|\n' * 2
+                           + 'V: Vocal\n"D"d12z4|"D"z16|\nV: Ins\nZ2|\n')
+    abc = head + intro + rest
+    assert score_info(abc)['duration_seconds'] == 35
+    trimmed = edit_score(abc, bpm=120, trim_intro_blocks=1)
+    assert trimmed == head.replace('1/4=96', '1/4=120') + rest
+    assert score_info(trimmed)['duration_seconds'] == 20

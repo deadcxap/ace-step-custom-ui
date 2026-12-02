@@ -16,7 +16,7 @@ class Block:
     start: int
     end: int
     bars: int
-    intro: bool
+    intro_marker: int | None
 
 
 def _bars(lines: list[str]) -> int:
@@ -35,7 +35,7 @@ def _bars(lines: list[str]) -> int:
 def _blocks(lines: list[str]) -> list[Block]:
     blocks = []
     start = None
-    intro = False
+    intro_marker = None
     voice = None
     notes = {"vocal": [], "ins": []}
 
@@ -45,14 +45,14 @@ def _blocks(lines: list[str]) -> list[Block]:
         vocal, ins = _bars(notes["vocal"]), _bars(notes["ins"])
         if not vocal or vocal != ins:
             raise ValueError(INVALID)
-        blocks.append(Block(start, end, vocal, intro))
+        blocks.append(Block(start, end, vocal, intro_marker))
 
     for i, original in enumerate(lines):
         line = original.strip()
         if section := SECTION.match(line):
             finish(i)
             start, voice = None, None
-            intro = section[1].lower() == "intro"
+            intro_marker = i if section[1].lower() == "intro" else None
             notes = {"vocal": [], "ins": []}
             continue
         line = line.partition('%')[0].strip()
@@ -93,7 +93,7 @@ def _read(abc: str):
     blocks = _blocks(lines)
     intro = []
     for block in blocks:
-        if not block.intro:
+        if block.intro_marker is None:
             break
         intro.append(block)
     return lines, tempo_line, tempo, meter, blocks, intro
@@ -118,6 +118,9 @@ def edit_score(abc: str, *, bpm: int, trim_intro_blocks: int) -> str:
     match = TEMPO.fullmatch(lines[tempo_line])
     line = lines[tempo_line]
     lines[tempo_line] = line[:match.start(1)] + str(bpm) + line[match.end(1):]
-    for block in reversed(intro[:trim_intro_blocks]):
-        del lines[block.start:block.end]
+    removed = intro[:trim_intro_blocks]
+    empty_markers = {b.intro_marker for b in removed} - {b.intro_marker for b in intro[trim_intro_blocks:]}
+    cuts = [(block.start, block.end) for block in removed] + [(i, i + 1) for i in empty_markers]
+    for start, end in sorted(cuts, reverse=True):
+        del lines[start:end]
     return "".join(lines)
