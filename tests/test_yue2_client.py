@@ -9,7 +9,7 @@ import pytest
 from mutagen.flac import FLAC
 
 from app.clients import yue2
-from app.clients.yue2 import Yue2, YueError, YueUncertain
+from app.clients.yue2 import Yue2, YueError, YueOffline, YueUncertain
 
 
 BRIEF = {"style": "synth pop", "lyrics": "[Verse]\nПесня кота", "bpm": 85, "duration": 60, "time": "3"}
@@ -92,9 +92,12 @@ async def test_disk_response_transcodes_and_recovers_without_resubmitting(tmp_pa
     assert calls == [payload]
 
 
-@pytest.mark.parametrize(("error", "uncertain"), [(httpx.ConnectError("connection"), False),
-                                                  (httpx.ReadTimeout("outcome unknown"), True), (503, True), (422, False)])
-async def test_retry_classification_and_partial_file_cleanup(tmp_path, error, uncertain):
+@pytest.mark.parametrize(("error", "kind"), [
+    (httpx.ConnectError("connection"), YueOffline), (httpx.ConnectTimeout("connection"), YueOffline),
+    (httpx.PoolTimeout("no connection"), YueOffline), (httpx.WriteError("outcome unknown"), YueUncertain),
+    (httpx.ReadTimeout("outcome unknown"), YueUncertain), (503, YueUncertain), (422, YueError),
+])
+async def test_retry_classification_and_partial_file_cleanup(tmp_path, error, kind):
     def server(req):
         if isinstance(error, Exception):
             raise error
@@ -104,7 +107,7 @@ async def test_retry_classification_and_partial_file_cleanup(tmp_path, error, un
         client = Yue2(http, "http://yue.test")
         with pytest.raises(YueError) as caught:
             await client.generate(client.payload(BRIEF), tmp_path / 'complete.json')
-    assert isinstance(caught.value, YueUncertain) is uncertain
+    assert type(caught.value) is kind
     assert not list(tmp_path.iterdir())
 
 

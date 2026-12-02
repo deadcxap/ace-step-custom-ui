@@ -31,6 +31,10 @@ class YueError(ValueError):
     """The task was refused or its finished local response could not be processed."""
 
 
+class YueOffline(YueError):
+    """The client could not obtain a connection to submit the task."""
+
+
 class YueUncertain(YueError):
     """A submitted request might still be running on the GPU."""
 
@@ -159,7 +163,7 @@ class Yue2:
                 os.fsync(target.fileno())
             partial.replace(destination)
         except (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout) as exc:
-            raise YueError(DISCONNECTED) from exc
+            raise YueOffline(DISCONNECTED) from exc
         except (httpx.HTTPError, TimeoutError) as exc:
             raise YueUncertain(UNCERTAIN) from exc
         finally:
