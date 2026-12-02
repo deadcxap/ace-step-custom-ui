@@ -15,6 +15,7 @@ from app.usage import Usage, completion_usage
 BASE_URL = "https://openrouter.ai/api/v1"
 PROMPT = Path(__file__).resolve().parents[2] / "docs" / "song_brief_prompt.md"
 REVIEW_PROMPT = PROMPT.with_name("lyric_review_prompt.md")
+RUNWARE_PROMPT = PROMPT.with_name("song_brief_runware.md")
 
 
 class OpenRouterError(ValueError):
@@ -52,6 +53,7 @@ class OpenRouter:
         self.effort = effort
         self.send_reasoning = True
         self.prompt = PROMPT.read_text(encoding="utf-8")
+        self.runware_prompt = RUNWARE_PROMPT.read_text(encoding="utf-8")
         self.review_prompt = REVIEW_PROMPT.read_text(encoding="utf-8")
 
     async def check_model(self, *, for_review: bool = False) -> None:
@@ -116,8 +118,10 @@ class OpenRouter:
         return reply
 
     async def generate(self, request: str, *, on_usage: Callable[[Usage], None] | None = None,
-                       instrumental: bool | None = None) -> Brief:
+                       instrumental: bool | None = None, engine: str = "ace_step") -> Brief:
         prompt = self.prompt
+        if engine == "runware":
+            prompt += "\n" + self.runware_prompt
         if instrumental is not None:
             mode = "true" if instrumental else "false"
             prompt += (f"\nFor this regeneration the streamer selected instrumental={mode}. "
