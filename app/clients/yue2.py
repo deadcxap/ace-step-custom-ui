@@ -35,7 +35,7 @@ class YueUncertain(YueError):
     """A submitted request might still be running on the GPU."""
 
 
-def _score(data: dict) -> str:
+def _score(data: dict, supplied_score: str | None = None) -> str:
     artifacts = data.get("artifacts") if isinstance(data, dict) else None
     if isinstance(artifacts, dict):
         artifacts = [artifacts]
@@ -45,13 +45,16 @@ def _score(data: dict) -> str:
                 try:
                     abc = base64.b64decode(item["payload"], validate=True).decode("utf-8")
                 except (ValueError, UnicodeError):
-                    break
+                    continue
                 if abc.strip():
                     return abc
+    # Rendering an existing arrangement can return only the WAV; the approved ABC is durable in the job.
+    if supplied_score and supplied_score.strip():
+        return supplied_score
     raise YueError("В ответе YuE2 отсутствует читаемая партитура ABC.")
 
 
-def _extract(response_path: Path, wav: Path) -> str:
+def _extract(response_path: Path, wav: Path, supplied_score: str | None) -> str:
     # The JSON envelope is small apart from one base64 string. Parse the envelope with the
     # standard JSON decoder, but decode that string to disk without materializing it in RAM.
     with response_path.open("rb") as source, wav.open("wb") as audio:
@@ -90,7 +93,7 @@ def _extract(response_path: Path, wav: Path) -> str:
                     raise YueError(BAD_RESPONSE) from None
                 if not isinstance(data, dict) or data.get("audio") != "__decoded_wave__" or not audio.tell():
                     raise YueError(BAD_RESPONSE)
-                return _score(data)
+                return _score(data, supplied_score)
     raise YueError(BAD_RESPONSE)
 
 
@@ -178,12 +181,12 @@ class Yue2:
             return _score(data)
 
     @staticmethod
-    async def finish(response_path: Path, audio_path: Path, score_path: Path) -> float:
+    async def finish(response_path: Path, audio_path: Path, score_path: Path, *, supplied_score: str | None = None) -> float:
         with TemporaryDirectory(prefix=".encoding-", dir=audio_path.parent) as directory:
             wav = Path(directory) / "source.wav"
             flac = Path(directory) / "track.flac"
             score = Path(directory) / "score.abc"
-            abc = await asyncio.to_thread(_extract, response_path, wav)
+            abc = await asyncio.to_thread(_extract, response_path, wav, supplied_score)
             score.write_text(abc, encoding="utf-8")
             try:
                 process = await asyncio.create_subprocess_exec(
