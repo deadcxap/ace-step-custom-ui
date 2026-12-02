@@ -1,12 +1,13 @@
 """The paid task and its subsequent file download use different credentials and retry rules."""
 
 import json
+import logging
 from uuid import uuid4
 
 import httpx
 import pytest
 
-from app.clients.runware import DownloadPending, Runware, RunwareError, download_flac
+from app.clients.runware import DownloadPending, Runware, RunwareError, download_flac, logger
 from app.runware_brief import runware_task
 from tests.test_queue import BRIEF
 
@@ -14,6 +15,14 @@ from tests.test_queue import BRIEF
 MODEL = "runware:ace-step@v1.5-xl-turbo"
 ENDPOINT = "https://api.runware.ai/v1"
 AUDIO = "https://am.runware.ai/audio/song.flac?signature=private-test"
+
+
+@pytest.fixture
+def cloud_log(monkeypatch, caplog):
+    monkeypatch.setattr(logger, "handlers", [caplog.handler])
+    monkeypatch.setattr(logger, "propagate", False)
+    caplog.set_level(logging.WARNING, logger=logger.name)
+    return caplog
 
 
 async def test_runware_posts_one_task_with_no_redirects_and_parses_reply():
@@ -42,7 +51,7 @@ async def test_runware_posts_one_task_with_no_redirects_and_parses_reply():
     assert result.metadata == {"taskUUID": task_id, "audioUUID": audio_id, "seed": 0, "cost": 0}
 
 
-async def test_errors_show_provider_message_and_redact_logs_and_urls(caplog):
+async def test_errors_show_provider_message_and_redact_logs_and_urls(cloud_log):
     task = runware_task({**BRIEF, "style": "Медленная ночная босанова"}, MODEL)
     key = "test-runware-key"
     message = f"Invalid duration or unavailable file {AUDIO} (Bearer {key})"
@@ -53,19 +62,19 @@ async def test_errors_show_provider_message_and_redact_logs_and_urls(caplog):
     async with httpx.AsyncClient(transport=httpx.MockTransport(lambda req: httpx.Response(422, content=raw))) as http:
         with pytest.raises(RunwareError, match="Invalid duration") as failure:
             await Runware(http, ENDPOINT, key, MODEL).generate(task)
-    assert "422" in caplog.text and "Invalid duration" in caplog.text
+    assert "422" in cloud_log.text and "Invalid duration" in cloud_log.text
     for private in (key, AUDIO, "private-test", task[0]["positivePrompt"], "Кот уже проснулся", "Один куплет",
                     "Сокращённый стиль", "unknown-key", "unknown-token", r"\u04"):
-        assert private not in str(failure.value) and private not in caplog.text
+        assert private not in str(failure.value) and private not in cloud_log.text
 
 
-async def test_malformed_error_body_never_reaches_diagnostics(caplog):
+async def test_malformed_error_body_never_reaches_diagnostics(cloud_log):
     task = runware_task(BRIEF, MODEL)
     raw = b'{"errors":[{"secret":"not-in-log"'
     async with httpx.AsyncClient(transport=httpx.MockTransport(lambda req: httpx.Response(502, content=raw))) as http:
         with pytest.raises(RunwareError, match="502") as failure:
             await Runware(http, ENDPOINT, "fake", MODEL).generate(task)
-    assert "502" in caplog.text and "not-in-log" not in str(failure.value) + caplog.text
+    assert "502" in cloud_log.text and "not-in-log" not in str(failure.value) + cloud_log.text
 
 
 @pytest.mark.parametrize("reply", ["processing", "other-task", "invalid-url", "invalid-body", "redirect"])
