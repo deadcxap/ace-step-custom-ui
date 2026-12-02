@@ -75,6 +75,8 @@ class StudioStorage:
         del data["owner"]
         del data["review_in_flight"]
         record = data.pop("lyric_review")
+        score = data.pop("yue_score")
+        data["score"] = json.loads(score)["info"] if score else None
         review = json.loads(record) if record and not brief["instrumental"] else None
         data["review"] = (review["result"] if review and review["hash"] == lyrics_hash(brief.get("lyrics", ""))
                           else None)
@@ -109,6 +111,31 @@ class StudioStorage:
             total = add_usage(previous, sample)
             db.execute("UPDATE draft SET usage=? WHERE owner=? AND id=?", (json.dumps(total), self.owner, key))
 
+    @staticmethod
+    def score_inputs(brief):
+        return (normalize_newlines(brief.get("lyrics", "")), brief.get("style"), brief.get("bpm"),
+                brief.get("instrumental", False))
+
+    def save_score(self, key, brief, abc, info):
+        info = {**info, "id": uuid4().hex}
+        with self.connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            row = db.execute("SELECT brief FROM draft WHERE owner=? AND id=?", (self.owner, key)).fetchone()
+            if not row or self.score_inputs(json.loads(row["brief"])) != self.score_inputs(brief):
+                return None
+            db.execute("UPDATE draft SET yue_score=? WHERE owner=? AND id=?",
+                       (json.dumps({"abc": abc, "info": info}, ensure_ascii=False), self.owner, key))
+        return info
+
+    def score_for_render(self, key, score_id, brief):
+        with self.connect() as db:
+            row = db.execute("SELECT brief,yue_score FROM draft WHERE owner=? AND id=?", (self.owner, key)).fetchone()
+        if row and row["yue_score"] and self.score_inputs(json.loads(row["brief"])) == self.score_inputs(brief):
+            score = json.loads(row["yue_score"])
+            if score["info"]["id"] == score_id:
+                return score["abc"]
+        return None
+
     def add_usage(self, key: str, sample: Usage):
         with self.connect() as db:
             db.execute("BEGIN IMMEDIATE")
@@ -141,12 +168,13 @@ class StudioStorage:
             if row is None:
                 return None
             review = self._review_after_edit(row, brief, review_edits)
+            keep_score = self.score_inputs(brief) == self.score_inputs(json.loads(row["brief"]))
             updated = db.execute("""
                 UPDATE draft SET brief=?, reference_id=?, revision=revision+1,
-                    lyric_review=?,
+                    lyric_review=?, yue_score=CASE WHEN ? THEN yue_score END,
                     missing_reference=CASE WHEN ? IS NOT NULL THEN 0 ELSE missing_reference END
                 WHERE owner=? AND id=? RETURNING *
-            """, (json.dumps(brief, ensure_ascii=False), reference_id, review, reference_id, self.owner, key)).fetchone()
+            """, (json.dumps(brief, ensure_ascii=False), reference_id, review, keep_score, reference_id, self.owner, key)).fetchone()
             return self._draft(updated)
 
     def review_record(self, key):
@@ -231,6 +259,8 @@ class Storage(StudioStorage):
                 db.execute("ALTER TABLE draft ADD COLUMN owner TEXT NOT NULL DEFAULT 'admin'")
             if "lyric_review" not in columns:
                 db.execute("ALTER TABLE draft ADD COLUMN lyric_review TEXT")
+            if "yue_score" not in columns:
+                db.execute("ALTER TABLE draft ADD COLUMN yue_score TEXT")
             if "review_in_flight" not in columns:
                 db.execute("ALTER TABLE draft ADD COLUMN review_in_flight INTEGER NOT NULL DEFAULT 0")
             # An interrupted upstream call may have been billed before its receipt arrived.
