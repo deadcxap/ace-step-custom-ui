@@ -5,6 +5,8 @@ A streamer takes song requests from chat during a stream. She types or pastes
 a request, the app turns it into a song and plays it. Generation runs on a
 remote ACE-Step server; the app is only the control panel.
 
+The [selectable engine specification](YUE2_ENGINE.md) extends the ACE-Step flow below with YuE2, FLAC delivery, and optional score planning. The administrator selects one engine for all studios.
+
 The [v1.5.0 plan](v1.5.0/PLAN.md) covers history, song variants, the draft editor and instrumental tracks. OpenRouter selects vocal or instrumental mode from the request. The streamer can change it before approval.
 
 ## User flow (v1)
@@ -175,6 +177,17 @@ in `reference_audio`.
   techno without vocals. OpenRouter returned an instrumental brief with empty
   lyrics in 4.71 s. The panel sent `[Instrumental]` to ACE-Step and served a
   35.04 s stereo MP3 (48 kHz, 320 kbps) about 22 s after approval.
+
+### YuE2 integration check (2026-12-02)
+
+A live plan returned a 14-bar score in 4/4 at 96 BPM in 17.8 s. The
+panel removed the four-bar intro and rendered the remaining 10 bars at
+111 BPM. The estimate was 21.62 s; the saved stereo 48 kHz FLAC played
+for 21.72 s. Chromium played the file and sought to 5 s via the panel.
+With an explicit `options.abc`, the render response contained `audio`,
+`sample_rate`, `channels` and `timing`. It omitted `artifacts`. In this
+case the panel saves the ABC submitted with the job. A one-shot render
+uses the score artifact returned by the generator.
 
 ## Acceptance for v1
 - A Russian request produces an editable draft in under 15 seconds.
