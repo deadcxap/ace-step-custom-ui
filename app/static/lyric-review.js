@@ -54,6 +54,19 @@ function lyricTextEdit(previous, next, selection, caret) {
   return {start, end, text: next.slice(start, newEnd)};
 }
 
+function bindTextOverlay(editor, layer) {
+  function align() {
+    if (layer.hidden) return;
+    layer.style.width = editor.clientWidth + "px";
+    layer.style.height = editor.clientHeight + "px";
+    layer.scrollTop = editor.scrollTop;
+    layer.scrollLeft = editor.scrollLeft;
+  }
+  new ResizeObserver(align).observe(editor);
+  editor.addEventListener("scroll", align);
+  return align;
+}
+
 function createLyricReview(checkLyrics, waitForDraftWrites, onEdit) {
   const field = document.getElementById("lyrics-field");
   const editor = document.getElementById("brief-lyrics");
@@ -71,15 +84,7 @@ function createLyricReview(checkLyrics, waitForDraftWrites, onEdit) {
   let ranges = [];
   let selection = null;
 
-  function alignHighlights() {
-    if (highlights.hidden) return;
-    highlights.style.width = editor.clientWidth + "px";
-    highlights.style.height = editor.clientHeight + "px";
-    highlights.scrollTop = editor.scrollTop;
-    highlights.scrollLeft = editor.scrollLeft;
-  }
-  new ResizeObserver(alignHighlights).observe(editor);
-  editor.addEventListener("scroll", alignHighlights);
+  const alignHighlights = bindTextOverlay(editor, highlights);
   highlights.addEventListener("focusin", event => {
     event.target.scrollIntoView({block: "nearest", inline: "nearest"});
     editor.scrollTop = highlights.scrollTop;

@@ -7,7 +7,7 @@
   <link rel="stylesheet" href="/static/lyric-review.css">
   <script defer src="/static/form-validation.js"></script>
   <script id="song-catalog" type="application/json">{{ song_catalog | tojson }}</script>
-  <script defer src="/static/song-helpers.js"></script><script defer src="/static/lyric-review.js"></script><script defer src="/static/yue-score.js"></script><script defer src="/static/panel.js"></script>
+  <script defer src="/static/song-helpers.js"></script><script defer src="/static/lyric-review.js"></script><script defer src="/static/yue-score.js"></script><script defer src="/static/runware-editor.js"></script><script defer src="/static/panel.js"></script>
 </head><body>
   <header class="masthead"><div class="shell mast-inner">
     {% include '_brand.html' %}
@@ -51,7 +51,14 @@
               </span></label>
               <button type="button" id="apply-style">Подставить стиль</button>
             </div>
-            <label>Стиль и звучание<textarea id="brief-style" maxlength="4000" lang="en" rows="2" required></textarea></label>
+            <div class="brief-text-field">
+              <label for="brief-style">Стиль и звучание</label>
+              <div class="lyric-editor">
+                <textarea id="brief-style" maxlength="4000" lang="en" rows="2" required aria-describedby="style-limit"></textarea>
+                <div id="style-overflow" class="text-overlay" aria-hidden="true" hidden></div>
+              </div>
+              <p id="style-limit" class="hint" hidden></p>
+            </div>
             <button type="button" class="text-btn" id="undo-style" hidden>Вернуть прежний стиль</button>
             <div class="brief-params">
               <label>Темп, BPM<input id="brief-bpm" type="number" min="60" max="180" required></label>
@@ -65,9 +72,11 @@
             <div id="lyrics-field">
               <label for="brief-lyrics">Текст песни</label>
               <div class="lyric-editor">
-                <textarea id="brief-lyrics" rows="9" maxlength="20000" required aria-describedby="lyric-review-status"></textarea>
-                <div id="lyric-highlights" role="group" aria-label="Замечания к тексту" hidden></div>
+                <textarea id="brief-lyrics" rows="9" maxlength="20000" required aria-describedby="lyric-review-status lyrics-limit"></textarea>
+                <div id="lyrics-overflow" class="text-overlay" aria-hidden="true" hidden></div>
+                <div id="lyric-highlights" class="text-overlay" role="group" aria-label="Замечания к тексту" hidden></div>
               </div>
+              <p id="lyrics-limit" class="hint" hidden></p>
               <div class="lyric-review-actions">
                 <span id="lyric-review-status" class="hint" role="status"></span>
                 <button id="review-lyrics" class="text-btn" type="button">Проверить ещё раз</button>
@@ -164,7 +173,7 @@
         <button type="submit" class="primary" id="apply-reference">Применить фрагмент</button>
       </fieldset>
       <p id="ref-error" class="notice error" role="alert" hidden></p>
-      <p id="ref-engine-hint" class="hint" role="status" hidden>Сейчас выбран YuE2. Применить фрагмент можно при выборе ACE-Step.</p>
+      <p id="ref-engine-hint" class="hint" role="status" hidden>Аудиореференсы доступны для локального ACE-Step.</p>
     </form>
   </div></dialog>
 </body></html>

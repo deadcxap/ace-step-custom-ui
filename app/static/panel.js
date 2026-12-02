@@ -136,8 +136,9 @@ const historyPath = (id) => "/api/history/" + encoded(id);
 const audioPath = (id) => "/api/audio/" + encoded(id);
 const refPath = (id) => "/api/references/" + encoded(id) + "/audio";
 const active = (job) => ["queued", "running", "uncertain"].includes(job.status) || (job.status === "timed_out" && !job.deletable);
-const engineName = engine => engine === "yue2" ? "YuE2" : "ACE-Step";
+const engineName = engine => ({yue2: "YuE2", runware: "ACE-Step (Runware, облако)"})[engine] || "ACE-Step";
 const scoreEditor = createYueScoreEditor(renderEngineControls);
+const renderRunwareEditor = createRunwareEditor();
 function fillSelect(select, options, value) {
   if (select.options.length !== options.length || options.some(([id, name], i) =>
     select.options[i].value !== id || select.options[i].text !== name)) {
@@ -158,25 +159,27 @@ function renderDraftList() {
   renderEngineControls();
 }
 function renderRefLabel() {
-  const yue = state.engine === "yue2";
+  const supportsReference = (state.engine || "ace_step") === "ace_step";
   const preset = state.presets.find(item => item.id === referenceId);
-  el("reference-row").hidden = yue && !referenceId;
-  el("open-reference").hidden = yue;
+  el("reference-row").hidden = !supportsReference && !referenceId;
+  el("open-reference").hidden = !supportsReference;
   el("open-reference").dataset.selected = String(Boolean(referenceId));
   el("open-reference").setAttribute("aria-label", referenceId ? "Аудиореференс выбран. Изменить" : "Аудиореференс");
-  const label = yue && referenceId ? "Аудиореференс ACE-Step" + (preset ? " «" + preset.name + "»" : "") : preset?.name;
+  const label = !supportsReference && referenceId ? "Аудиореференс ACE-Step" + (preset ? " «" + preset.name + "»" : "") : preset?.name;
   message("ref-label", label);
   el("remove-reference").hidden = !referenceId;
   const draft = state.drafts.find(item => item.id === selectedDraft);
-  el("missing-reference").hidden = yue || !draft?.missing_reference || Boolean(referenceId);
-  el("apply-reference").hidden = yue;
-  el("ref-engine-hint").hidden = !yue;
+  el("missing-reference").hidden = !supportsReference || !draft?.missing_reference || Boolean(referenceId);
+  el("apply-reference").hidden = !supportsReference;
+  el("ref-engine-hint").hidden = supportsReference;
 }
 const briefFields = ["style", "bpm", "time", "duration", "lyrics", "language"];
 function renderEngineControls() {
   if (!selectedDraft) return;
   const yue = state.engine === "yue2";
+  const cloud = state.engine === "runware";
   const brief = draftPayload().brief;
+  const cloudIssue = renderRunwareEditor(cloud, brief);
   for (const id of ["meter-field", "duration-field", "duration-hint"]) el(id).hidden = yue;
   el("brief-time").disabled = yue;
   el("brief-duration").disabled = yue;
@@ -187,10 +190,12 @@ function renderEngineControls() {
   el("brief-instrumental").disabled = yue && !brief.instrumental;
   const health = state.health?.services?.ace;
   let issue = "";
-  if (health?.status === "red") issue = engineName(state.engine) + " недоступен. Черновик можно редактировать.";
+  if (cloud && health?.status === "red") issue = health.detail || "Проверьте настройки Runware.";
+  else if (health?.status === "red") issue = engineName(state.engine) + " недоступен. Черновик можно редактировать.";
   else if (health?.failures > 0) issue = "Проверяем связь с " + engineName(state.engine) + ". Черновик можно редактировать.";
   else if (yue && brief.instrumental) issue = "Для YuE2 снимите отметку «Инструментал» и добавьте текст песни.";
-  else if (yue && referenceId) issue = "Чтобы отправить песню в YuE2, уберите прикреплённый аудиореференс.";
+  else if ((yue || cloud) && referenceId) issue = "Чтобы отправить песню в " + (yue ? "YuE2" : "Runware") + ", уберите прикреплённый аудиореференс.";
+  else issue = cloudIssue;
   const draft = state.drafts.find(item => item.id === selectedDraft);
   scoreEditor.sync(draft, brief);
   const scoreIssue = scoreEditor.render(yue, issue, preparingScore);
@@ -527,8 +532,8 @@ function renderJobs() {
       row.append(action("Снять из очереди", "text-btn", async () => {
         await api("/api/queue/" + encoded(job.id), "DELETE"); await refresh();
       }));
-    } else if (job.engine === "yue2") {
-      row.append(dom("p", "meta", job.stage || "YuE2 генерирует трек"));
+    } else if (job.engine === "yue2" || job.engine === "runware") {
+      row.append(dom("p", "meta", job.stage || engineName(job.engine) + " генерирует трек"));
       if (Number.isFinite(job.elapsed_seconds)) row.append(dom("p", "meta", "Прошло " + songTime(job.elapsed_seconds)));
       if (job.error && job.error !== job.stage) row.append(dom("p", "danger", job.error));
     } else {
@@ -575,7 +580,8 @@ function historyMetrics(job) {
   if (cost != null && Number.isFinite(Number(cost))) {
     price = cost > 0 && cost < 1e-8 ? "< " + costFormat.format(1e-8) : costFormat.format(Number(cost));
   }
-  parts.push("Токены OpenRouter — " + (tokens?.toLocaleString("ru") ?? "нет данных"), "Стоимость — " + price);
+  const costLabel = job.engine === "runware" ? "Стоимость OpenRouter — " : "Стоимость — ";
+  parts.push("Токены OpenRouter — " + (tokens?.toLocaleString("ru") ?? "нет данных"), costLabel + price);
   return parts.join(" · ");
 }
 
@@ -596,6 +602,8 @@ const parameterLabels = {
   batch_size: "Число треков", audio_format: "Формат",
   model: "Модель", seed: "Seed", cot: "Планирование", guidance_scale: "Сила управления",
   num_inference_steps: "Шаги",
+  taskType: "Тип задачи", taskUUID: "ID задачи", outputFormat: "Формат", includeCost: "Запрос стоимости",
+  duration: "Заказанная длительность, с", timeSignature: "Размер", vocalLanguage: "Язык вокала",
 };
 
 function historySection(className, title) {
@@ -612,22 +620,22 @@ function historyParameters(rows) {
   return list;
 }
 
-function historyBrief(data, yue) {
+function historyBrief(data, engine) {
   const brief = data.brief;
   const section = historySection("history-brief", "Утверждённый черновик");
   const rows = [["Стиль и звучание", brief?.style], ["Режим", data.instrumental ? "Инструментал" : "Вокал"]];
-  if (yue && data.payload) {
+  if (engine === "yue2" && data.payload) {
     rows.push(["Способ генерации", data.payload.request?.options?.abc ? "По подготовленной партитуре" : "Прямая генерация"]);
   }
   if (brief?.bpm != null) rows.push(["Темп черновика", brief.bpm + " BPM"]);
-  if (!yue) {
+  if (engine !== "yue2") {
     if (brief) {
       rows.push(["Размер", brief.time], ["Длительность", brief.duration == null ? "Авто" : brief.duration + " с"]);
       if (!data.instrumental) {
         rows.push(["Язык вокала", {ru: "Русский", en: "Английский"}[brief.language] ?? brief.language]);
       }
     }
-    rows.push(["Аудиореференс", data.reference_name || (data.has_reference ? "Приложен" : "Нет")]);
+    if (engine === "ace_step") rows.push(["Аудиореференс", data.reference_name || (data.has_reference ? "Приложен" : "Нет")]);
   }
   section.append(historyParameters(rows));
   return section;
@@ -664,16 +672,21 @@ async function showHistoryDetail(job, content) {
     const yue = engine === "yue2";
     const options = fields?.request?.options;
     const body = document.createDocumentFragment();
-    if (data.brief || fields) body.append(historyBrief(data, yue));
+    if (data.brief || fields) body.append(historyBrief(data, engine));
     if (data.score_parameters) body.append(historyScoreParameters(data.score_parameters, Boolean(options?.abc)));
     if (fields) {
       const settings = historySection("history-engine-params", "Параметры запроса к " + name);
-      const paramsSent = yue ? {model: fields.model, seed: fields.request?.seed, ...options} : fields;
+      let paramsSent = fields;
+      if (yue) paramsSent = {model: fields.model, seed: fields.request?.seed, ...options};
+      else if (engine === "runware") {
+        const {settings: music, ...task} = fields[0] || {};
+        paramsSent = {...task, ...music};
+      }
       const rows = [];
-      const style = yue ? options?.style : fields.prompt;
+      const style = paramsSent.style || paramsSent.positivePrompt || paramsSent.prompt;
       if (style && style !== data.brief?.style) rows.push(["Стиль и звучание", style]);
       for (const [key, value] of Object.entries(paramsSent)) {
-        if (["style", "prompt", "lyrics", "abc"].includes(key)) continue;
+        if (["style", "positivePrompt", "prompt", "lyrics", "abc"].includes(key)) continue;
         const label = parameterLabels[key] ? parameterLabels[key] + " (" + key + ")" : key;
         rows.push([label, typeof value === "string" ? value : JSON.stringify(value)]);
       }
@@ -681,6 +694,15 @@ async function showHistoryDetail(job, content) {
       body.append(settings);
     } else {
       body.append(dom("p", "meta", "Параметры " + name + " для этой записи недоступны."));
+    }
+    if (data.runware?.audioUUID || data.runware?.seed != null || data.runware?.cost != null) {
+      const result = historySection("history-runware", "Ответ Runware");
+      const rows = [["ID аудио", data.runware.audioUUID], ["Seed", data.runware.seed]];
+      if (data.runware.cost != null && Number.isFinite(Number(data.runware.cost))) {
+        rows.push(["Стоимость Runware", costFormat.format(Number(data.runware.cost))]);
+      }
+      result.append(historyParameters(rows));
+      body.append(result);
     }
     if (data.lyrics != null || data.brief?.lyrics) {
       const words = historySection("history-lyrics", data.lyrics != null ? "Текст для " + name : "Текст черновика");
@@ -769,11 +791,14 @@ function renderHistory(history) {
   }
   history.forEach((job, index) => {
     const row = rows.get(job.id) || createHistoryRow(job);
-    if (job.engine === "yue2" && row.dataset.status && row.dataset.status !== job.status && job.status === "ready") {
+    const gainedScore = job.engine === "yue2" && row.dataset.status !== job.status && job.status === "ready";
+    const cloudChanged = job.engine === "runware" && (row.dataset.status !== job.status || row.dataset.stage !== (job.stage || ""));
+    if (row.dataset.status && (gainedScore || cloudChanged)) {
       historyDetails.delete(job.id);
       if (row.querySelector("details").open) showHistoryDetail(job, row.querySelector(".history-content"));
     }
     row.dataset.status = job.status;
+    row.dataset.stage = job.stage || "";
     const owner = row.querySelector(".history-owner");
     if (owner && owner.textContent !== job.owner_name) owner.textContent = job.owner_name;
     const stage = job.stage || (job.status === "ready" ? "Готово" : job.status === "failed" ? "Ошибка" : "В очереди");
@@ -1031,11 +1056,14 @@ function renderConnection() {
   if (panelFailures) app.detail = "Браузер не получил состояние панели.";
   const values = {app, ace: services.ace, openrouter: services.openrouter};
   const serviceNames = {app: "Панель в Docker", ace: engineName(state.engine), openrouter: "OpenRouter"};
-  const engineStatus = panelFailures ? "нет связи с панелью" : statusText[services.ace?.status || "yellow"].toLowerCase();
+  const cloud = state.engine === "runware";
+  const keyStatus = services.ace?.status === "green" ? "ключ задан" : "проверьте настройки";
+  const engineStatus = panelFailures ? "нет связи с панелью" : (cloud ? keyStatus : statusText[services.ace?.status || "yellow"].toLowerCase());
   el("active-engine").textContent = serviceNames.ace + " · " + engineStatus;
   const colors = Object.values(values).map(service => service?.status || "yellow");
   const overall = worstStatus(colors);
-  const summary = {green: "все доступны", yellow: "идёт проверка связи", red: "есть недоступные сервисы"};
+  const summary = {green: cloud ? "ключ Runware задан, панель и OpenRouter доступны" : "все доступны",
+                   yellow: "идёт проверка связи", red: "есть недоступные сервисы"};
   const indicator = el("connection");
   indicator.dataset.health = overall;
   indicator.setAttribute("aria-label", "Состояние сервисов — " + summary[overall]);
@@ -1051,17 +1079,18 @@ function renderConnection() {
     const lines = dom("div", "health-lines");
     const heading = dom("div", "health-service-name", name);
     const failures = service?.failures || 0;
-    const label = (key === "app" && color !== "yellow") ?
-      (color === "green" ? "Доступна" : "Недоступна") : statusText[color];
+    let label = statusText[color];
+    if (key === "app" && color !== "yellow") label = color === "green" ? "Доступна" : "Недоступна";
+    if (key === "ace" && cloud) label = color === "green" ? "Ключ задан" : "Проверьте настройки";
     heading.append(dom("span", "health-label", label));
     lines.append(heading);
     if (service?.detail && failures) lines.append(dom("p", "meta", service.detail));
     const facts = [];
-    if (service?.last_success) {
+    if (service?.last_success && !(key === "ace" && cloud)) {
       const time = new Date(service.last_success * 1000).toLocaleTimeString("ru");
       facts.push("Последний ответ в " + time);
     }
-    if (failures) facts.push("Неудачных проверок подряд — " + failures);
+    if (failures && !(key === "ace" && cloud)) facts.push("Неудачных проверок подряд — " + failures);
     if (facts.length) lines.append(dom("p", "meta", facts.join(" · ")));
     row.append(dot, lines);
     return row;
@@ -1486,7 +1515,7 @@ async function prepareSelectedReference() {
 }
 el("reference-form").addEventListener("submit", async event => {
   event.preventDefault();
-  if (state.engine === "yue2" || savingReference || !readBounds() || !referenceSource || el("apply-reference").disabled) return;
+  if ((state.engine || "ace_step") !== "ace_step" || savingReference || !readBounds() || !referenceSource || el("apply-reference").disabled) return;
   savingReference = true;
   const id = selectedDraft;
   const close = document.querySelector('[data-close="reference-dialog"]');
