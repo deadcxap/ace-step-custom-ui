@@ -179,10 +179,11 @@ class Queue:
                 released = db.execute("DELETE FROM gpu_plan WHERE token=? AND status='uncertain'",
                                       (expected_token[5:],)).rowcount
             elif expected_token.startswith("job-"):
-                job = db.execute("""UPDATE jobs SET status='failed', stage='Ошибка', status_since=?,
+                # Generation time ends when the connection was lost, even if an administrator releases it later.
+                job = db.execute("""UPDATE jobs SET status='failed', stage='Ошибка',
                                          error='Генератор проверен администратором. Результат не получен.'
                                          WHERE id=? AND engine='yue2' AND status='uncertain' RETURNING seq""",
-                                 (self.now(), expected_token[4:])).fetchone()
+                                 (expected_token[4:],)).fetchone()
                 released = job is not None
             else:
                 released = 0

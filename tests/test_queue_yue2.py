@@ -91,7 +91,9 @@ async def test_yue_synchronous_request_time_and_durable_local_finishing(tmp_path
     assert len(yue.sent) == 2
 
 
-async def test_acknowledged_error_and_uncertainty_have_different_recovery(tmp_path):
+async def test_acknowledged_error_and_uncertainty_have_different_recovery(tmp_path, monkeypatch):
+    now = 1000
+    monkeypatch.setattr(queue_module, "time", SimpleNamespace(time=lambda: now))
     yue = YueGenerator()
     queue = yue_queue(tmp_path, yue)
     for name in ("bad", "lost", "next"):
@@ -100,19 +102,30 @@ async def test_acknowledged_error_and_uncertainty_have_different_recovery(tmp_pa
     await queue._step()
     assert queue.state()[0]["status"] == "failed"
     yue.failure = YueUncertain("Обрыв")
-    await queue._step()
+    yue.gate = asyncio.Event()
+    work = asyncio.create_task(queue._step())
+    await asyncio.sleep(0)
+    now += 60
+    yue.gate.set()
+    await work
     assert queue.state()[1]["status"] == "uncertain" and not queue.state()[1]["deletable"]
+    assert queue.state()[1]["elapsed_seconds"] == 60
+    now += 3600
     restarted = yue_queue(tmp_path, yue)
     restarted._recover_files()
     await restarted._step()
+    assert (await restarted.history_detail("lost"))["elapsed_seconds"] == 60
     assert len(yue.sent) == 2
     assert restarted.uncertain() and restarted.busy()
     with pytest.raises(ValueError):
         restarted.release_uncertain("job-bad")
     with pytest.raises(ValueError):
         restarted.delete("lost")
+    now += 3600
     restarted.release_uncertain(restarted.uncertain_token())
     assert restarted.state()[1]["status"] == "failed"
+    assert restarted.state()[1]["elapsed_seconds"] == 60
+    assert (await restarted.history_detail("lost"))["elapsed_seconds"] == 60
     with pytest.raises(ValueError):
         restarted.release_uncertain("job-lost")
     yue.failure = None
