@@ -49,7 +49,7 @@ async def test_admin_edits_branding_catalog_and_external_override(studio):
     await page.get_by_label("Название поджанра", exact=True).fill("Эфирный вальс")
     await page.get_by_label("Темп, BPM").fill("96")
     await page.get_by_label("Размер", exact=True).select_option("3")
-    await page.get_by_label("Описание звучания для ACE-Step").fill("studio waltz, gentle piano, cello")
+    await page.get_by_label("Описание звучания для генератора").fill("studio waltz, gentle piano, cello")
     await page.get_by_role("button", name="Сохранить настройки").click()
     await pw.expect(page.locator("html")).to_have_attribute("data-theme", "light")
     await pw.expect(page.locator("#save-status")).to_have_text("Настройки сохранены")
