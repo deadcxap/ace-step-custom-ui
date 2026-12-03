@@ -39,9 +39,10 @@
   <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Глобальные настройки · {{ branding.name }}</title>
   <link rel="icon" href="{{ branding.logo or '/static/favicon.svg' }}">
-  <link rel="stylesheet" href="/static/panel.css">{% include '_theme.html' %}
-  <link rel="stylesheet" href="/static/admin.css">
-  <script defer src="/static/service-balance.js"></script><script defer src="/static/admin.js"></script>
+  <link rel="stylesheet" href="{{ static_asset('panel.css') }}">{% include '_theme.html' %}
+  <link rel="stylesheet" href="{{ static_asset('admin.css') }}">
+  <script defer src="{{ static_asset('service-balance.js') }}"></script>
+  <script defer src="{{ static_asset('admin.js') }}"></script>
 </head><body>
   <header class="masthead"><div class="shell mast-inner">
     {% include '_brand.html' %}

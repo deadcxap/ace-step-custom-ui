@@ -1,8 +1,9 @@
 import asyncio
+import hashlib
 import logging
 from contextlib import AsyncExitStack
 from dataclasses import dataclass
-from functools import reduce
+from functools import cache, reduce
 from pathlib import Path
 from typing import Annotated, Literal
 from weakref import WeakValueDictionary
@@ -26,9 +27,18 @@ from app.storage import AccountConflict, SESSION_SECONDS, SessionExpired, Studio
 from app.usage import add_usage, empty_usage
 from app.yue_score import edit_score, score_info
 
+
+@cache
+def static_asset(filename: str) -> str:
+    asset = Path(__file__).with_name("static") / filename
+    digest = hashlib.sha256(asset.read_bytes()).hexdigest()[:16]
+    return f"/static/{filename}?v={digest}"
+
+
 templates = Jinja2Templates(directory=Path(__file__).parent / "templates", context_processors=[
     lambda request: {"branding": request.app.state.presentation.branding()},
 ])
+templates.env.globals["static_asset"] = static_asset
 COOKIE = "ace_session"
 MAX_LOGIN_BYTES = 8 * 1024
 logger = logging.getLogger("uvicorn.error.panel.drafts")

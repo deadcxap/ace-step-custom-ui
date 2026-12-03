@@ -1,5 +1,6 @@
 """Administrator-only balances in the generator settings and service popover."""
 
+import re
 from dataclasses import replace
 from urllib.parse import parse_qs, urlsplit
 
@@ -121,3 +122,25 @@ async def test_studio_members_have_no_balance_requests_or_estimates(studio, bala
     await pw.expect(studio.locator("#health-services")).to_contain_text("OpenRouter")
     await pw.expect(studio.locator("#health-popover [data-balance]")).to_have_count(0)
     assert requests == []
+
+
+async def test_upgraded_admin_sees_balances_with_old_bundles_still_cached(studio, balances):
+    requests, _ = balances
+    change = await studio.request.patch("/api/admin/settings", data={"changes": {"MUSIC_ENGINE": "runware"}})
+    assert change.ok
+
+    # A browser or proxy can still serve pre-balance JavaScript at either old URL.
+    async def cached_bundle(route):
+        await route.fulfill(content_type="application/javascript", body="/* Cached pre-balance UI */")
+
+    await studio.route(re.compile(r"/static/(?:admin|panel)\.js$"), cached_bundle)
+    await studio.goto("/admin#connections")
+    await pw.expect(studio.locator("#runware-balance")).to_contain_text("Хватит примерно на 264 мин")
+    await pw.expect(studio.locator("#openrouter-balance")).to_contain_text("3,65 $ из 10,00 $")
+
+    await studio.goto("/")
+    await studio.locator("#connection").click()
+    popover = studio.locator("#health-popover")
+    await pw.expect(popover.locator('[data-balance="runware"]')).to_contain_text("Хватит примерно на 264 мин")
+    await pw.expect(popover.locator('[data-balance="openrouter"]')).to_contain_text("3,65 $ из 10,00 $")
+    assert sorted(requests) == ["openrouter", "openrouter", "runware", "runware"]

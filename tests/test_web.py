@@ -1,7 +1,9 @@
 import asyncio
+import hashlib
 import io
 import logging
 import os
+import re
 import shutil
 import sqlite3
 import threading
@@ -109,6 +111,22 @@ def test_robots_and_favicon_are_served_to_logged_out_users(tmp_path, upstream):
         assert client.get("/api/state").status_code == 401
         login(client)
         assert 'href="/static/favicon.svg"' in client.get("/").text
+
+
+def test_pages_version_scripts_and_styles_by_their_served_content(tmp_path, upstream):
+    with panel(tmp_path, upstream) as client:
+        pages = [client.get("/login")]
+        login(client)
+        pages.extend([client.get("/"), client.get("/admin")])
+        for page in pages:
+            page.raise_for_status()
+            urls = re.findall(r'(?:src|href)="(/static/[^"]+\.(?:js|css)[^"]*)"', page.text)
+            assert urls
+            for url in urls:
+                asset = client.get(url)
+                asset.raise_for_status()
+                digest = hashlib.sha256(asset.content).hexdigest()[:16]
+                assert url.endswith(f"?v={digest}"), url
 
 
 def test_instrumental_drafts_preserve_hidden_words_and_respect_regeneration_mode(tmp_path):
