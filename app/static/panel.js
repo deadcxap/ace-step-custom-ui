@@ -791,8 +791,10 @@ function renderHistory(history) {
   }
   history.forEach((job, index) => {
     const row = rows.get(job.id) || createHistoryRow(job);
-    const gainedScore = job.engine === "yue2" && row.dataset.status !== job.status && job.status === "ready";
+    const becameReady = row.dataset.status !== "ready" && job.status === "ready";
+    const gainedScore = job.engine === "yue2" && becameReady;
     const cloudChanged = job.engine === "runware" && (row.dataset.status !== job.status || row.dataset.stage !== (job.stage || ""));
+    if (job.engine === "runware" && becameReady) healthBalances.runware?.invalidate();
     if (row.dataset.status && (gainedScore || cloudChanged)) {
       historyDetails.delete(job.id);
       if (row.querySelector("details").open) showHistoryDetail(job, row.querySelector(".history-content"));
@@ -1092,6 +1094,12 @@ function renderConnection() {
     }
     if (failures && !(key === "ace" && cloud)) facts.push("Неудачных проверок подряд — " + failures);
     if (facts.length) lines.append(dom("p", "meta", facts.join(" · ")));
+    const balance = key === "ace" && cloud ? healthBalances.runware :
+      key === "openrouter" ? healthBalances.openrouter : null;
+    if (balance) {
+      lines.append(balance.element);
+      balance.refresh();
+    }
     row.append(dot, lines);
     return row;
   });
@@ -1100,6 +1108,10 @@ function renderConnection() {
   positionHealthPopover();
 }
 const healthPopover = el("health-popover");
+const healthBalances = healthPopover.hasAttribute("data-show-balances") ? {
+  runware: createBalanceReadout("runware", api, positionHealthPopover),
+  openrouter: createBalanceReadout("openrouter", api, positionHealthPopover),
+} : {};
 function positionHealthPopover(event) {
   if (!healthPopover.matches(":popover-open") && event?.newState !== "open") return;
   const anchor = el("connection").getBoundingClientRect();
@@ -1134,11 +1146,10 @@ async function refresh() {
   if (version !== stateVersion) { renderConnection(); return; }
   state = latest;
   state.history ??= state.jobs;
-  renderConnection();
   message("model-error", state.model_error || "");
   updateCreateButtons();
   el("regen-draft").disabled = draftBusy;
-  renderDraftList(); renderJobs(); handleReady();
+  renderDraftList(); renderJobs(); renderConnection(); handleReady();
 }
 async function poll() {
   await refresh();

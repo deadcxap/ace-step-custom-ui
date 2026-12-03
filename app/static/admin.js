@@ -41,6 +41,11 @@
     return result;
   }
 
+  const runwareBalance = createBalanceReadout("runware", api);
+  const openrouterBalance = createBalanceReadout("openrouter", api);
+  el("runware-balance").append(runwareBalance.element);
+  el("openrouter-balance").append(openrouterBalance.element);
+
   const confirmDialog = el("admin-confirm");
   let resolveConfirmation;
   function confirmAction(title, text, label) {
@@ -325,6 +330,7 @@
       if (changes.get(key) === null) changes.delete(key);
       else changes.set(key, null);
       renderField(key);
+      if (key === "MUSIC_ENGINE") updateEngineHints();
       updateSaveBar();
     });
   }
@@ -353,11 +359,17 @@
     const selected = el("MUSIC_ENGINE").value;
     el("yue-license").hidden = engineState?.name !== "yue2" && selected !== "yue2";
     el("runware-config").hidden = engineState?.name !== "runware" && selected !== "runware";
+    const showRunware = (selected || engineState?.name) === "runware";
+    el("runware-balance").hidden = !showRunware;
+    if (el("section-connections").hidden) return;
+    if (showRunware) runwareBalance.refresh();
+    openrouterBalance.refresh();
   }
   el("MUSIC_ENGINE").addEventListener("input", updateEngineHints);
   let readingEngine = false;
   async function refreshEngine() {
     if (!settings || readingEngine || document.hidden || el("section-connections").hidden) return;
+    updateEngineHints();
     readingEngine = true;
     try { showEngine(await api("/api/admin/engine")); }
     catch (error) { el("engine-status").textContent = error.message; el("engine-status").dataset.health = "red"; }
@@ -411,6 +423,7 @@
       notice("admin-error");
       const refreshBrand = [...changes.keys()].some(key => appearance.has(key));
       settings = await api("/api/admin/settings", "PATCH", {changes: Object.fromEntries(changes)});
+      if (changes.has("OPENROUTER_API_KEY")) openrouterBalance.clear();
       changes.clear();
       if (refreshBrand) {
         history.replaceState({...history.state, adminSaved: true}, "");

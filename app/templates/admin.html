@@ -40,7 +40,8 @@
   <title>Глобальные настройки · {{ branding.name }}</title>
   <link rel="icon" href="{{ branding.logo or '/static/favicon.svg' }}">
   <link rel="stylesheet" href="/static/panel.css">{% include '_theme.html' %}
-  <link rel="stylesheet" href="/static/admin.css"><script defer src="/static/admin.js"></script>
+  <link rel="stylesheet" href="/static/admin.css">
+  <script defer src="/static/service-balance.js"></script><script defer src="/static/admin.js"></script>
 </head><body>
   <header class="masthead"><div class="shell mast-inner">
     {% include '_brand.html' %}
@@ -90,6 +91,7 @@
                   <p id="engine-status" class="hint" role="status"></p>
                 </div>
                 <p id="engine-busy" class="hint" hidden></p>
+                <div id="runware-balance" hidden></div>
                 <p id="runware-config" class="hint" hidden>Облачные генерации оплачиваются с баланса Runware. Ключ RUNWARE_API_KEY, адрес RUNWARE_API_URL и модель RUNWARE_MODEL задаются в окружении контейнера.</p>
                 <p id="yue-license" class="notice" hidden>Веса YuE2 распространяются по лицензии CC BY-NC 4.0, только для некоммерческого использования.</p>
                 <button class="text-btn" type="button" id="resume-engine" hidden>Возобновить очередь после проверки YuE2</button>
@@ -113,6 +115,7 @@
               <div class="panel stack">
                 <h2>OpenRouter</h2>
                 {{ setting('OPENROUTER_API_KEY', 'Ключ API OpenRouter', 'password') }}
+                <div id="openrouter-balance"></div>
                 {% set reasoning_levels = [('none','none'),('minimal','minimal'),('low','low'),('medium','medium'),('high','high'),('xhigh','xhigh'),('max','max')] %}
                 <div class="settings-grid">
                   {{ setting('OPENROUTER_MODEL', 'Модель для черновиков') }}

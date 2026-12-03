@@ -6,6 +6,7 @@
   <link rel="stylesheet" href="/static/panel.css">{% include '_theme.html' %}
   <link rel="stylesheet" href="/static/lyric-review.css">
   <script defer src="/static/form-validation.js"></script>
+  {% if request.state.user.is_admin %}<script defer src="/static/service-balance.js"></script>{% endif %}
   <script id="song-catalog" type="application/json">{{ song_catalog | tojson }}</script>
   <script defer src="/static/song-helpers.js"></script><script defer src="/static/lyric-review.js"></script><script defer src="/static/yue-score.js"></script><script defer src="/static/runware-editor.js"></script><script defer src="/static/panel.js"></script>
 </head><body>
@@ -19,7 +20,7 @@
   <main class="shell">
     <div class="page-title"><h1>Пульт эфира</h1><span class="meta" id="active-engine"></span>
       <button class="health-button" id="connection" type="button" data-health="yellow" aria-label="Состояние сервисов — проверяем связь" popovertarget="health-popover"><span class="health-dot" aria-hidden="true"></span></button>
-      <section id="health-popover" popover="auto" aria-labelledby="health-heading">
+      <section id="health-popover" popover="auto" aria-labelledby="health-heading" {% if request.state.user.is_admin %}data-show-balances{% endif %}>
         <h2 id="health-heading">Состояние сервисов</h2>
         <ul id="health-services" class="health-services"></ul>
         <p id="health-stale" class="hint" hidden>Для генератора и OpenRouter показаны последние данные, полученные от панели.</p>
