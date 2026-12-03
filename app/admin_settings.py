@@ -27,6 +27,11 @@ async def get_engine(request: Request):
     return engine_status(request.app.state)
 
 
+def runware_credentials(runtime):
+    client = runtime.runware_client
+    return (client.url, client.key) if client else ("", "")
+
+
 @router.get("/api/admin/balances")
 async def get_balance(request: Request, service: Literal["runware", "openrouter"]):
     state = request.app.state
@@ -37,8 +42,12 @@ async def get_balance(request: Request, service: Literal["runware", "openrouter"
             raise HTTPException(409, "Ключ OpenRouter изменился. Обновите сведения о лимите.")
         return {"service": service, **balance}
 
-    client = state.runtime.runware_client
-    balance = await state.balances.runware(client.url if client else "", client.key if client else "")
+    connection = runware_credentials(state.runtime)
+    balance = await state.balances.runware(*connection)
+    if connection != runware_credentials(state.runtime):
+        raise HTTPException(409, "Подключение Runware изменилось. Обновите сведения о балансе.")
+    if balance["status"] == "unconfigured" and state.runtime.values["RUNWARE_API_KEY"]:
+        balance["detail"] = state.runtime.runware_issue
     statistics = state.queue.runware_statistics()
     rate = statistics["cost_per_minute_usd"]
     remaining = balance["remaining_usd"]

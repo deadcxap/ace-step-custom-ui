@@ -9,11 +9,15 @@ from app.main import create_app
 from tests.fakes import FakeServices, test_audio_flac as sample_flac
 
 
-async def test_cloud_draft_approval_history_and_download_use_studio_permissions(tmp_path, monkeypatch):
+@pytest.mark.parametrize("admin_connection", [False, True])
+async def test_cloud_draft_approval_history_and_download_use_studio_permissions(tmp_path, monkeypatch, admin_connection):
     router = FakeServices()
     prompts, submissions = [], []
     private_url = "https://am.runware.ai/audio/private-test-track.flac"
     audio_id = "86c34170-27d7-4e16-99b5-8080926661c7"
+    cloud_url = "https://cloud.example.test/panel-api" if admin_connection else "https://api.runware.ai/v1"
+    cloud_key = "admin-cloud-key" if admin_connection else "local-cloud-secret"
+    cloud_model = "runware:ace-step@test" if admin_connection else "runware:ace-step@v1.5-xl-turbo"
 
     def upstream(request):
         if request.url.host == "openrouter.ai":
@@ -22,7 +26,8 @@ async def test_cloud_draft_approval_history_and_download_use_studio_permissions(
                 if body["response_format"]["json_schema"]["name"] == "song_brief":
                     prompts.append(body["messages"][0]["content"])
             return router.handle(request)
-        if request.url.host == "api.runware.ai":
+        if str(request.url) == cloud_url:
+            assert request.headers["Authorization"] == "Bearer " + cloud_key
             task, = json.loads(request.content)
             if task["taskType"] == "accountManagement":
                 return httpx.Response(200, json={"data": [{**task, "balance": 0.9, "team": ["private roster"]}]})
@@ -34,7 +39,7 @@ async def test_cloud_draft_approval_history_and_download_use_studio_permissions(
         return httpx.Response(200, content=sample_flac())
 
     config = Settings(tmp_path, "", "", "router-test", "example/songwriter", "admin", "local-admin",
-                      runware_key="local-cloud-secret", music_engine="runware")
+                      runware_key="" if admin_connection else cloud_key, music_engine="runware")
     monkeypatch.setattr("app.queue_engines.RUNWARE_FIRST_DOWNLOAD", 0)
     app = create_app(config, transport=httpx.MockTransport(upstream), poll_interval=.02)
     server = httpx.ASGITransport(app=app)
@@ -43,6 +48,12 @@ async def test_cloud_draft_approval_history_and_download_use_studio_permissions(
                 httpx.AsyncClient(transport=server, base_url="http://panel.test") as artist,
                 httpx.AsyncClient(transport=server, base_url="http://panel.test") as visitor):
         assert (await admin.post("/login", data={"username": "admin", "password": "local-admin"})).status_code == 303
+        if admin_connection:
+            saved = await admin.patch("/api/admin/settings", json={"changes": {
+                "RUNWARE_API_KEY": cloud_key, "RUNWARE_API_URL": cloud_url, "RUNWARE_MODEL": cloud_model,
+            }})
+            saved.raise_for_status()
+            assert saved.json()["fields"]["RUNWARE_API_KEY"] == {"source": "override", "value": None}
         for username, client in [("radio", artist), ("guest", visitor)]:
             login = {"username": username, "password": "artist-password"}
             (await admin.post("/api/admin/users", json=login)).raise_for_status()
@@ -68,6 +79,7 @@ async def test_cloud_draft_approval_history_and_download_use_studio_permissions(
                     break
                 await asyncio.sleep(.02)
         task, = submissions
+        assert task["model"] == cloud_model
         history = "/api/history/" + draft["id"]
         for client in (artist, admin):
             entry = (await client.get(history)).raise_for_status()
@@ -79,7 +91,7 @@ async def test_cloud_draft_approval_history_and_download_use_studio_permissions(
                 metadata["cost"] = 0.0012
             assert detail["runware"] == metadata
             for response in (entry, await client.get("/api/state")):
-                assert private_url not in response.text and config.runware_key not in response.text
+                assert private_url not in response.text and cloud_key not in response.text
             audio = await client.get("/api/audio/" + draft["id"], headers={"Range": "bytes=0-3"})
             assert (audio.status_code, audio.headers["content-type"], audio.content) == (206, "audio/flac", b"fLaC")
             assert (await client.get(history + "/score")).status_code == 404
