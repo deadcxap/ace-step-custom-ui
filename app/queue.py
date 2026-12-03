@@ -7,6 +7,7 @@ import logging
 import math
 import shutil
 import sqlite3
+import sys
 import time
 from collections.abc import Callable
 from contextlib import ExitStack, asynccontextmanager, contextmanager
@@ -48,6 +49,16 @@ def _saved_json(raw, expected=dict):
     except (ValueError, TypeError, RecursionError):
         return None
     return value if isinstance(value, expected) else None
+
+
+def _record_runware_sample(db, seq, raw_result, seconds):
+    metadata = _saved_json(raw_result) or {}
+    cost = metadata.get("cost")
+    if (type(cost) not in (int, float) or not 0 <= cost <= sys.float_info.max or
+            type(seconds) not in (int, float) or not 0 < seconds < math.inf):
+        return
+    db.execute("""INSERT INTO runware_samples(job_seq, duration_seconds, cost_usd) VALUES(?, ?, ?)
+                  ON CONFLICT(job_seq) DO NOTHING""", (seq, seconds, float(cost)))
 
 
 def _history_score(abc, path, selection):
@@ -139,6 +150,14 @@ class Queue:
                 db.execute("ALTER TABLE jobs ADD COLUMN runware_result TEXT")
                 db.execute("ALTER TABLE jobs ADD COLUMN next_download REAL")
                 db.execute("ALTER TABLE jobs ADD COLUMN download_until REAL")
+            db.execute("""CREATE TABLE IF NOT EXISTS runware_samples (
+                job_seq INTEGER PRIMARY KEY, duration_seconds REAL NOT NULL, cost_usd REAL NOT NULL
+            )""")
+            # Backfill existing history, including tracks created by an older panel on the same volume.
+            for row in db.execute("""SELECT seq, runware_result, duration_seconds FROM jobs
+                                     WHERE engine='runware' AND status='ready' AND duration_seconds > 0
+                                       AND seq NOT IN (SELECT job_seq FROM runware_samples)"""):
+                _record_runware_sample(db, row["seq"], row["runware_result"], row["duration_seconds"])
             db.execute(f"CREATE UNIQUE INDEX IF NOT EXISTS single_active ON jobs((1)) WHERE status IN {ACTIVE}")
 
     def configure_engine(self, name, client):
@@ -336,6 +355,14 @@ class Queue:
         with self._db() as db:
             return [row[0] for row in db.execute("SELECT id FROM jobs")]
 
+    def runware_statistics(self) -> dict:
+        """Average spend per minute of delivered music across the studios."""
+        with self._db() as db:
+            row = db.execute("""SELECT COUNT(*) AS tracks, TOTAL(duration_seconds) AS duration_seconds,
+                                       TOTAL(cost_usd) AS cost_usd FROM runware_samples""").fetchone()
+        minutes = row["duration_seconds"] / 60
+        return {**dict(row), "cost_per_minute_usd": row["cost_usd"] / minutes if minutes else None}
+
     def state(self, owner: str | None = "admin") -> list[dict]:
         """Return FIFO-ordered jobs. The all-studio history includes each row's owner."""
         owner_filter = "" if owner is None else "AND owner=:owner"
@@ -396,8 +423,11 @@ class Queue:
         seconds = self.measure(self._audio_path(seq, missing["engine"]))
         if seconds is not None:
             with self._db() as db:
-                db.execute("UPDATE jobs SET duration_seconds=? WHERE seq=? AND status='ready' AND duration_seconds IS NULL",
-                           (seconds, seq))
+                measured = db.execute("""UPDATE jobs SET duration_seconds=?
+                                         WHERE seq=? AND status='ready' AND duration_seconds IS NULL
+                                         RETURNING engine, runware_result""", (seconds, seq)).fetchone()
+                if measured and measured["engine"] == "runware":
+                    _record_runware_sample(db, seq, measured["runware_result"], seconds)
 
     async def history_detail(self, job_id: str, owner: str | None = "admin", *,
                              include_runware_cost: bool = False) -> dict | None:
@@ -620,6 +650,8 @@ class Queue:
         assignments = ", ".join(f"{key}=?" for key in values)
         with self._db() as db:
             db.execute(f"UPDATE jobs SET {assignments} WHERE seq=?", (*values.values(), row["seq"]))
+            if row["engine"] == "runware" and values.get("status") == "ready":
+                _record_runware_sample(db, row["seq"], row["runware_result"], values["duration_seconds"])
         if "status" not in values and "stage" in values and values["stage"] != row["stage"]:
             level = logging.WARNING if values.get("error") else logging.INFO
             logger.log(level, "job=%s %s", _job_id(row), values["stage"])
