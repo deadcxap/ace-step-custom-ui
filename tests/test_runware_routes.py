@@ -2,6 +2,7 @@ import asyncio
 import json
 
 import httpx
+import pytest
 
 from app.config import Settings
 from app.main import create_app
@@ -23,6 +24,8 @@ async def test_cloud_draft_approval_history_and_download_use_studio_permissions(
             return router.handle(request)
         if request.url.host == "api.runware.ai":
             task, = json.loads(request.content)
+            if task["taskType"] == "accountManagement":
+                return httpx.Response(200, json={"data": [{**task, "balance": 0.9, "team": ["private roster"]}]})
             submissions.append(task)
             return httpx.Response(200, json={"data": [{"taskUUID": task["taskUUID"], "audioUUID": audio_id,
                                                        "audioURL": private_url, "seed": 0, "cost": 0.0012}]})
@@ -84,3 +87,9 @@ async def test_cloud_draft_approval_history_and_download_use_studio_permissions(
         assert (await visitor.get("/api/audio/" + draft["id"])).status_code == 404
         (await artist.delete(history)).raise_for_status()
         assert (await admin.get(history)).status_code == 404
+        balance = await admin.get("/api/admin/balances", params={"service": "runware"})
+        report = balance.raise_for_status().json()
+        assert "private roster" not in balance.text and report["remaining_usd"] == 0.9
+        assert report["statistics"]["tracks"] == 1
+        assert report["statistics"]["cost_per_minute_usd"] == pytest.approx(0.0012 * 60 / 2)
+        assert report["estimated_minutes"] == pytest.approx(25)
