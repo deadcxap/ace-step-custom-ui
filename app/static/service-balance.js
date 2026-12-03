@@ -17,7 +17,7 @@ function createBalanceReadout(service, api, onResize) {
   function render() {
     const lines = [];
     if (!data) lines.push(label + " · загружаем…");
-    else if (data.status === "unconfigured") lines.push(label + " · ключ не задан");
+    else if (data.status === "unconfigured") lines.push(label + " · " + (data.detail || "ключ не задан"));
     else if (data.status === "unavailable") lines.push(label + " · данные недоступны");
     else if (Number.isFinite(data.remaining_usd)) {
       let amount = dollars.format(data.remaining_usd);

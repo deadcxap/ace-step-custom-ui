@@ -45,6 +45,9 @@ async def test_settings_preview_balance_before_saving_and_refresh_after_key_chan
     selector = studio.get_by_label("Активный генератор", exact=True)
     await selector.select_option("runware")
     await pw.expect(cloud).to_contain_text("1,9844 $")
+    cloud_key = studio.get_by_label("Ключ API Runware", exact=True)
+    await pw.expect(cloud_key).to_have_value("")
+    await pw.expect(cloud_key).to_have_attribute("placeholder", "Внешнее значение")
     await pw.expect(cloud).to_contain_text("Средняя цена минуты · 0,0075 $ по 7 трекам")
     await pw.expect(cloud).to_contain_text("Хватит примерно на 264 мин")
     await pw.expect(studio.locator("#engine-status")).to_contain_text("ACE-Step")
@@ -55,10 +58,14 @@ async def test_settings_preview_balance_before_saving_and_refresh_after_key_chan
     await pw.expect(cloud).to_be_visible()
     assert requests == ["openrouter", "runware"]
 
+    data["runware"]["remaining_usd"] = 1.75
     data["openrouter"].update(status="unlimited", remaining_usd=None, limit_usd=None)
+    await studio.get_by_label("Адрес API Runware", exact=True).fill("https://api.runware.ai/alternate")
     await studio.get_by_label("Ключ API OpenRouter", exact=True).fill("new-fake")
     await studio.get_by_role("button", name="Сохранить настройки").click()
     await pw.expect(router).to_contain_text("Лимит ключа OpenRouter не установлен")
+    await pw.expect(cloud).to_contain_text("1,75 $")
+    assert requests.count("runware") == 2
     assert requests.count("openrouter") == 2
 
 

@@ -358,7 +358,6 @@
   function updateEngineHints() {
     const selected = el("MUSIC_ENGINE").value;
     el("yue-license").hidden = engineState?.name !== "yue2" && selected !== "yue2";
-    el("runware-config").hidden = engineState?.name !== "runware" && selected !== "runware";
     const showRunware = (selected || engineState?.name) === "runware";
     el("runware-balance").hidden = !showRunware;
     if (el("section-connections").hidden) return;
@@ -423,6 +422,7 @@
       notice("admin-error");
       const refreshBrand = [...changes.keys()].some(key => appearance.has(key));
       settings = await api("/api/admin/settings", "PATCH", {changes: Object.fromEntries(changes)});
+      if (changes.has("RUNWARE_API_KEY") || changes.has("RUNWARE_API_URL")) runwareBalance.clear();
       if (changes.has("OPENROUTER_API_KEY")) openrouterBalance.clear();
       changes.clear();
       if (refreshBrand) {

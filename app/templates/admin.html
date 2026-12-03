@@ -92,7 +92,6 @@
                 </div>
                 <p id="engine-busy" class="hint" hidden></p>
                 <div id="runware-balance" hidden></div>
-                <p id="runware-config" class="hint" hidden>Облачные генерации оплачиваются с баланса Runware. Ключ RUNWARE_API_KEY, адрес RUNWARE_API_URL и модель RUNWARE_MODEL задаются в окружении контейнера.</p>
                 <p id="yue-license" class="notice" hidden>Веса YuE2 распространяются по лицензии CC BY-NC 4.0, только для некоммерческого использования.</p>
                 <button class="text-btn" type="button" id="resume-engine" hidden>Возобновить очередь после проверки YuE2</button>
               </div>
@@ -102,6 +101,15 @@
                   {{ setting('ACE_API_URL', 'Адрес ACE-Step', 'url') }}
                   {{ setting('ACE_API_KEY', 'Ключ API ACE-Step', 'password') }}
                 </div>
+              </div>
+              <div class="panel stack">
+                <h2>ACE-Step через Runware</h2>
+                <div class="settings-grid">
+                  {{ setting('RUNWARE_API_URL', 'Адрес API Runware', 'url') }}
+                  {{ setting('RUNWARE_API_KEY', 'Ключ API Runware', 'password') }}
+                </div>
+                <p class="hint">При смене домена или порта укажите ключ для нового адреса.</p>
+                {{ setting('RUNWARE_MODEL', 'Модель Runware') }}
               </div>
               <div class="panel stack">
                 <h2>YuE2</h2>
