@@ -179,8 +179,8 @@ class ServiceClient(httpx.AsyncClient):
         self.health = health
 
     async def send(self, request, **kwargs):
-        if request.extensions.get("runware"):
-            # Runware is enabled by its local configuration. CDN availability is specific to one track.
+        if request.extensions.get("runware") or request.extensions.get("balance_request"):
+            # Balance reads and Runware CDN responses do not establish generator availability.
             return await super().send(request, **kwargs)
         router = str(request.url).startswith(BASE_URL + "/")
         name = "openrouter" if router else "ace"
