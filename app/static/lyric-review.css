@@ -1,14 +1,16 @@
-#lyrics-field { display: grid; gap: .4rem; }
+#lyrics-field, .brief-text-field { display: grid; gap: .4rem; }
 .lyric-editor { position: relative; font-size: .86rem; font-weight: 560; }
-#brief-lyrics, #lyric-highlights {
+.lyric-editor textarea, .lyric-editor .text-overlay {
   margin: 0; padding: .72rem .85rem; font: inherit; line-height: 1.45;
   letter-spacing: normal; white-space: pre-wrap; overflow-wrap: break-word; tab-size: 8;
 }
-#brief-lyrics { display: block; }
-#lyric-highlights {
+.lyric-editor textarea { display: block; }
+.text-overlay {
   position: absolute; top: 1px; left: 1px; overflow: hidden;
   color: transparent; background: transparent; pointer-events: none; user-select: none;
 }
+.runware-overflow { background-color: light-dark(rgb(255 145 22 / 45%),rgb(255 146 40 / 48%)); }
+.limit-exceeded { color: light-dark(#913c00,#ffb775); }
 .lyric-fragment {
   cursor: pointer; pointer-events: auto; border-radius: .13rem;
   background: color-mix(in srgb,var(--danger) 22%,transparent);

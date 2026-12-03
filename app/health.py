@@ -30,11 +30,12 @@ class Service:
     active: int = 0
     revision: int = 0
     probe: asyncio.Task | None = None
+    ready_without_probe: bool = False
 
     def status(self):
         if self.failures >= UNAVAILABLE_AFTER:
             return "red"
-        if self.failures or self.last_success is None:
+        if self.failures or (self.last_success is None and not self.ready_without_probe):
             return "yellow"
         return "green"
 
@@ -58,19 +59,19 @@ class Health:
         finally:
             self.drafting_service.reset(token)
 
-    def configure(self, name, probe, missing_detail):
+    def configure(self, name, probe, detail, *, ready_without_probe=False):
         previous = self.services[name]
         if previous.probe:
             self.retired_probes.add(previous.probe)
             previous.probe.add_done_callback(self.retired_probes.discard)
             previous.probe.cancel()
-        record = self.services[name] = Service(previous.interval)
+        record = self.services[name] = Service(previous.interval, ready_without_probe=ready_without_probe)
         if probe:
             self.probes[name] = probe
         else:
             self.probes.pop(name, None)
-            record.detail = missing_detail
-            record.failures = UNAVAILABLE_AFTER
+            record.detail = detail
+            record.failures = 0 if ready_without_probe else UNAVAILABLE_AFTER
 
     def observe(self, service, error=None, *, http_status: int | None = None):
         record = self.services[service]
@@ -139,7 +140,7 @@ class Health:
     def can_submit(self):
         self._schedule("ace")
         record = self.services["ace"]
-        return record.last_success is not None and not record.failures and not record.probe
+        return record.status() == "green" and not record.probe
 
     async def generation_available(self):
         probe = self._schedule("ace", confirm=True)
@@ -155,7 +156,7 @@ class Health:
         for name, record in self.services.items():
             self._schedule(name)
             status, detail = record.status(), record.detail
-            if status == "green" and not record.active and mono > record.next_check + record.interval:
+            if status == "green" and name in self.probes and not record.active and mono > record.next_check + record.interval:
                 # A tab reopened after a long break. Wait for fresh evidence.
                 status, detail = "yellow", "Обновляем статус"
             rows[name] = {"status": status, "detail": detail, "failures": record.failures,
@@ -178,6 +179,9 @@ class ServiceClient(httpx.AsyncClient):
         self.health = health
 
     async def send(self, request, **kwargs):
+        if request.extensions.get("runware") or request.extensions.get("balance_request"):
+            # Balance reads and Runware CDN responses do not establish generator availability.
+            return await super().send(request, **kwargs)
         router = str(request.url).startswith(BASE_URL + "/")
         name = "openrouter" if router else "ace"
         record = self.health.drafting_service.get() if router else None

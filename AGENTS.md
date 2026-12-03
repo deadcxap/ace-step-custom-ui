@@ -3,7 +3,7 @@
 ## Project
 A web app that lets a streamer order AI-generated songs during a live stream.
 The backend turns a short request into a song brief (style tags, BPM, lyrics)
-via an LLM on OpenRouter, sends it to the selected ACE-Step 1.5 or YuE2 server,
+via an LLM on OpenRouter, sends it to local ACE-Step, YuE2 or cloud ACE-Step on Runware,
 and returns the finished audio for playback. Each signed-in user has a private studio and queue.
 The administrator can read every studio's generation history. Other users see only their own.
 Twitch channel point requests are deferred. Keep the order queue a separate module.
@@ -63,7 +63,23 @@ Twitch channel point requests are deferred. Keep the order queue a separate modu
 - The server runs one job at a time. A 60 s track takes about 30 s.
 - See `docs/TASK.md` for the exact request the app must send.
 
+## Runware API (проверено 2026-12-02)
+- Resolve `RUNWARE_API_KEY`, `RUNWARE_API_URL` and `RUNWARE_MODEL` from global
+  administrator overrides, then the container environment. Encrypt the saved
+  key on the data volume and bind it to its HTTPS origin. Default endpoint
+  is `https://api.runware.ai/v1`, default model is `runware:ace-step@v1.5-xl-turbo`.
+- Send one bearer-authenticated POST with a JSON array containing one
+  `audioInference` task (UUIDv4, style, duration, FLAC, includeCost and settings).
+  Match the returned `data` entry by taskUUID. Store audioUUID, seed, cost and
+  the private audioURL on the server. Serve the downloaded FLAC from the panel.
+- Never automatically repeat a generation POST, including after a timeout
+  (150 s) or restart. Wait 15 s after generation for the initial download.
+  Retry only downloads on 404, 5xx, network failure or incomplete FLAC, with
+  10 s between attempts and a deadline of 180 s from the generation response.
+- Use mocks for all automated tests. A manual cloud generation costs money
+  and requires the owner's permission. Health only checks local configuration.
+
 ## Target deployment
 One Docker container behind a reverse proxy. GitHub Actions builds the image
 for GHCR. Use the published image tag in Compose and in the optional Unraid
-template. Both API keys stay on the server side and must never reach the browser.
+template. API keys stay on the server side and must never reach the browser.

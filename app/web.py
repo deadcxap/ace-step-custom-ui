@@ -71,7 +71,7 @@ class ScoreSelection(BaseModel):
 
 class GenerationRequest(DraftEdit):
     brief: Brief
-    expected_engine: Literal["ace_step", "yue2"] | None = None
+    expected_engine: Literal["ace_step", "yue2", "runware"] | None = None
 
 
 class DraftApproval(GenerationRequest):
@@ -263,12 +263,14 @@ def attach_routes(app: FastAPI):
         return state.health.snapshot()
 
     async def generate(text, on_usage, draft_id=None, instrumental=None):
+        engine = state.queue.engine_name
         operation = "Создание черновика" if draft_id is None else f"Пересоздание черновика {draft_id}"
         logger.info("%s через OpenRouter.", operation)
         try:
             await state.ensure_model()
             with state.health.drafting():
-                return (await state.llm.generate(text, on_usage=on_usage, instrumental=instrumental)).model_dump()
+                return (await state.llm.generate(text, on_usage=on_usage, instrumental=instrumental,
+                                                 engine=engine)).model_dump()
         except OpenRouterError as exc:
             logger.warning("%s не удалось. %s", operation, exc)
             raise
@@ -406,6 +408,8 @@ def attach_routes(app: FastAPI):
                 selection = {}
                 if state.queue.engine_name == "yue2":
                     check_yue_fields(payload)
+                elif state.queue.engine_name == "runware" and payload.reference_id is not None:
+                    raise HTTPException(422, "Runware не принимает аудиореференсы. Снимите референс перед отправкой.")
                 if payload.score:
                     if state.queue.engine_name != "yue2":
                         raise HTTPException(409, "Выбранный генератор не принимает партитуры YuE2.")
@@ -437,7 +441,7 @@ def attach_routes(app: FastAPI):
 
     @app.get("/api/history/{key}")
     async def history_detail(studio: SignedInStudio, key: str):
-        detail = await state.queue.history_detail(key, studio.history_owner)
+        detail = await state.queue.history_detail(key, studio.history_owner, include_runware_cost=studio.is_admin)
         if detail is None:
             raise HTTPException(404, "Запись истории не найдена.")
         return detail

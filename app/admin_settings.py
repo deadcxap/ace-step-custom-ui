@@ -1,6 +1,8 @@
 """Administrator-only preference endpoints. All changes in one form commit together."""
 
 import json
+import math
+from typing import Literal
 
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, Field
@@ -23,6 +25,38 @@ def engine_status(state):
 @router.get("/api/admin/engine")
 async def get_engine(request: Request):
     return engine_status(request.app.state)
+
+
+def runware_credentials(runtime):
+    client = runtime.runware_client
+    return (client.url, client.key) if client else ("", "")
+
+
+@router.get("/api/admin/balances")
+async def get_balance(request: Request, service: Literal["runware", "openrouter"]):
+    state = request.app.state
+    if service == "openrouter":
+        key = state.runtime.values["OPENROUTER_API_KEY"]
+        balance = await state.balances.openrouter(key)
+        if key != state.runtime.values["OPENROUTER_API_KEY"]:
+            raise HTTPException(409, "Ключ OpenRouter изменился. Обновите сведения о лимите.")
+        return {"service": service, **balance}
+
+    connection = runware_credentials(state.runtime)
+    balance = await state.balances.runware(*connection)
+    if connection != runware_credentials(state.runtime):
+        raise HTTPException(409, "Подключение Runware изменилось. Обновите сведения о балансе.")
+    if balance["status"] == "unconfigured" and state.runtime.values["RUNWARE_API_KEY"]:
+        balance["detail"] = state.runtime.runware_issue
+    statistics = state.queue.runware_statistics()
+    rate = statistics["cost_per_minute_usd"]
+    remaining = balance["remaining_usd"]
+    estimate = None
+    if remaining is not None and rate is not None and rate > 0:
+        minutes = max(0, remaining) / rate
+        if math.isfinite(minutes):
+            estimate = minutes
+    return {"service": service, **balance, "statistics": statistics, "estimated_minutes": estimate}
 
 
 class ResumeGeneration(BaseModel):

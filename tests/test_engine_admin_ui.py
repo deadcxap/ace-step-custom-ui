@@ -1,6 +1,7 @@
 """Engine selection and interruption recovery from the administrator's browser."""
 
 import asyncio
+import json
 
 import httpx
 import pytest
@@ -22,6 +23,11 @@ class InterruptedGenerator(FakeServices):
         return httpx.MockTransport(self.serve)
 
     async def serve(self, request):
+        if request.url.host == "cloud.invalid":
+            task, = json.loads(request.content)
+            assert task["operation"] == "getDetails"
+            assert request.headers["authorization"] == "Bearer saved-cloud-key"
+            return httpx.Response(200, json={"data": [{**task, "balance": 2.45}]})
         if request.url.host != "yue.invalid":
             return self.handle(request)
         if request.url.path == "/health":
@@ -38,6 +44,52 @@ class InterruptedGenerator(FakeServices):
 @pytest.fixture
 def upstream():
     return InterruptedGenerator()
+
+
+async def test_configure_and_reset_cloud_generator_from_the_settings_form(studio):
+    await studio.goto("/admin#connections")
+    selector = studio.get_by_label("Активный генератор", exact=True)
+    endpoint = studio.get_by_label("Адрес API Runware", exact=True)
+    key = studio.get_by_label("Ключ API Runware", exact=True)
+    model = studio.get_by_label("Модель Runware", exact=True)
+    save = studio.get_by_role("button", name="Сохранить настройки")
+    engine = studio.locator("#engine-status")
+    await pw.expect(endpoint).to_have_value("https://api.runware.ai/v1")
+    await pw.expect(model).to_have_value("runware:ace-step@v1.5-xl-turbo")
+    await pw.expect(key).to_have_attribute("type", "password")
+    await pw.expect(studio.locator("#source-RUNWARE_API_KEY")).to_have_text("Не задано")
+    await selector.select_option("runware")
+    await save.click()
+    await pw.expect(engine).to_have_attribute("data-health", "red")
+    await pw.expect(studio.locator("#runware-balance")).to_contain_text("ключ не задан")
+    await endpoint.fill("https://cloud.invalid/v1")
+    await key.fill("saved-cloud-key")
+    await model.fill("runware:ace-step@custom")
+    await save.click()
+    await pw.expect(studio.locator("#source-RUNWARE_API_KEY")).to_have_text("Задано в панели")
+    await pw.expect(engine).to_have_attribute("data-health", "green")
+    await pw.expect(studio.locator("#runware-balance")).to_contain_text("2,45 $")
+    await pw.expect(key).to_have_value("")
+    await studio.reload()
+    await pw.expect(selector).to_have_value("runware")
+    await pw.expect(endpoint).to_have_value("https://cloud.invalid/v1")
+    await pw.expect(model).to_have_value("runware:ace-step@custom")
+    await pw.expect(key).to_have_value("")
+    fields = (await (await studio.request.get("/api/admin/settings")).json())["fields"]
+    assert fields["RUNWARE_API_KEY"] == {"source": "override", "value": None}
+
+    await endpoint.fill("https://another-cloud.invalid/v1")
+    await save.click()
+    await pw.expect(studio.locator("#runware-balance")).to_contain_text("Для этого адреса Runware введите ключ")
+    await pw.expect(engine).to_have_attribute("data-health", "red")
+
+    for name in ("RUNWARE_API_URL", "RUNWARE_API_KEY", "RUNWARE_MODEL"):
+        await studio.locator(f'[data-reset="{name}"]').click()
+    await save.click()
+    await pw.expect(endpoint).to_have_value("https://api.runware.ai/v1")
+    await pw.expect(model).to_have_value("runware:ace-step@v1.5-xl-turbo")
+    await pw.expect(engine).to_have_attribute("data-health", "red")
+    await pw.expect(studio.locator("#runware-balance")).to_contain_text("ключ не задан")
 
 
 async def test_switch_engine_and_resume_another_studios_interrupted_job(studio, upstream):

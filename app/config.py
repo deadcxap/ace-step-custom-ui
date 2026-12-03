@@ -3,6 +3,10 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 
+RUNWARE_API_URL = "https://api.runware.ai/v1"
+RUNWARE_MODEL = "runware:ace-step@v1.5-xl-turbo"
+
+
 @dataclass(frozen=True)
 class Settings:
     data_dir: Path
@@ -21,6 +25,9 @@ class Settings:
     yue_url: str = ""
     yue_guidance: str = ""
     yue_steps: str = ""
+    runware_key: str = field(default="", repr=False)
+    runware_url: str = ""
+    runware_model: str = ""
 
     @classmethod
     def from_env(cls):
@@ -39,4 +46,7 @@ class Settings:
             yue_url=os.getenv("YUE_API_URL", ""),
             yue_guidance=os.getenv("YUE_GUIDANCE_SCALE", ""),
             yue_steps=os.getenv("YUE_NUM_INFERENCE_STEPS", ""),
+            runware_key=os.getenv("RUNWARE_API_KEY", ""),
+            runware_url=os.getenv("RUNWARE_API_URL", ""),
+            runware_model=os.getenv("RUNWARE_MODEL", ""),
         )

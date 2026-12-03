@@ -7,7 +7,7 @@ import httpx
 import pytest
 from fastapi import FastAPI, HTTPException, Request
 
-from app.config import Settings
+from app.config import RUNWARE_API_URL, RUNWARE_MODEL, Settings
 from app.clients.openrouter import BASE_URL
 from app.health import Health, ServiceClient
 from app.main import create_app
@@ -19,6 +19,61 @@ from tests.test_queue import BRIEF
 
 def settings(directory):
     return Settings(directory, "", "", "", "", "admin", "local-test-password")
+
+
+async def test_runware_health_uses_only_local_configuration_and_persists_selection(tmp_path, monkeypatch):
+    seen = []
+
+    def handle(request):
+        seen.append((request.method, request.url.host))
+        return httpx.Response(503, headers={"Retry-After": "1000"})
+
+    monkeypatch.setenv("RUNWARE_API_KEY", "local-cloud-secret")
+    monkeypatch.delenv("RUNWARE_API_URL", raising=False)
+    monkeypatch.delenv("RUNWARE_MODEL", raising=False)
+    external = Settings.from_env()
+    assert external.runware_key == "local-cloud-secret" and external.runware_key not in repr(external)
+    config = replace(settings(tmp_path), ace_url="http://ace.test", ace_key="ace-test", yue_url="http://yue.test",
+                     runware_key=external.runware_key, runware_url=external.runware_url,
+                     runware_model=external.runware_model)
+    app = create_app(config, transport=httpx.MockTransport(handle), poll_interval=60)
+    async with app.router.lifespan_context(app):
+        state = app.state
+        await state.runtime.update({"MUSIC_ENGINE": "runware"})
+        cloud = state.queue.engine_client
+        assert (cloud.url, cloud.model) == (RUNWARE_API_URL, RUNWARE_MODEL)
+        fields = state.runtime.snapshot()
+        assert fields["RUNWARE_API_KEY"] == {"source": "external", "value": None}
+        assert fields["RUNWARE_API_URL"] == {"source": "default", "value": RUNWARE_API_URL}
+        assert fields["RUNWARE_MODEL"] == {"source": "default", "value": RUNWARE_MODEL}
+        assert "local-cloud-secret" not in str(state.runtime.snapshot())
+        assert await state.health.generation_available() and state.health.can_submit()
+        assert "ace" not in state.health.probes
+        assert state.health.snapshot()["services"]["ace"]["detail"] == "Ключ задан"
+        assert seen == []
+        await cloud.http.get("https://am.runware.ai/test", extensions={"runware": True})
+        await state.runtime.require_engine("runware")
+        status = state.health.snapshot()["services"]["ace"]
+        assert status["status"] == "green" and status["failures"] == 0 and status["last_success"] is None
+        assert seen == [("GET", "am.runware.ai")]
+
+        state.queue.enqueue("song", "Cloud music", BRIEF)
+        with pytest.raises(HTTPException) as rejection:
+            await state.runtime.update({"MUSIC_ENGINE": "yue2"})
+        assert rejection.value.status_code == 409
+        state.queue.withdraw("song")
+        await state.runtime.update({"ACE_API_URL": "http://new-ace.test"})
+        assert state.queue.engine_client is cloud and "ace" not in state.health.probes
+
+    app = create_app(replace(config, runware_key=""), transport=httpx.MockTransport(handle))
+    async with app.router.lifespan_context(app):
+        state = app.state
+        assert state.queue.engine_name == "runware"
+        assert state.health.snapshot()["services"]["ace"]["status"] == "red"
+        with pytest.raises(HTTPException, match="RUNWARE_API_KEY") as missing_key:
+            await state.runtime.require_engine("runware")
+        assert missing_key.value.status_code == 503
+        assert seen == [("GET", "am.runware.ai")]
 
 
 async def test_runtime_overrides_persist_without_disclosing_keys_and_reset_to_external(tmp_path):

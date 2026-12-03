@@ -7,6 +7,7 @@ import logging
 import math
 import shutil
 import sqlite3
+import sys
 import time
 from collections.abc import Callable
 from contextlib import ExitStack, asynccontextmanager, contextmanager
@@ -20,7 +21,9 @@ from mutagen.mp3 import MPEGInfo
 from app.briefs import EditableBrief
 from app.clients.ace_step import AceStep, generation_payload
 from app.clients.yue2 import MAX_METADATA, YueUncertain
-from app.queue_engines import AceGeneration, YueGeneration, RESTORE_CONFIGURATION, TIMEOUT, YUE_UNCERTAIN, _job_id
+from app.queue_engines import (
+    AceGeneration, RunwareGeneration, YueGeneration, RESTORE_CONFIGURATION, TIMEOUT, YUE_UNCERTAIN, _job_id,
+)
 from app.yue_score import score_info
 
 
@@ -38,14 +41,24 @@ def _mp3_seconds(path: Path) -> float | None:
     return duration if math.isfinite(duration) and duration > 0 else None
 
 
-def _saved_object(raw):
+def _saved_json(raw, expected=dict):
     if not raw:
         return None
     try:
         value = json.loads(raw)
     except (ValueError, TypeError, RecursionError):
         return None
-    return value if isinstance(value, dict) else None
+    return value if isinstance(value, expected) else None
+
+
+def _record_runware_sample(db, seq, raw_result, seconds):
+    metadata = _saved_json(raw_result) or {}
+    cost = metadata.get("cost")
+    if (type(cost) not in (int, float) or not 0 <= cost <= sys.float_info.max or
+            type(seconds) not in (int, float) or not 0 < seconds < math.inf):
+        return
+    db.execute("""INSERT INTO runware_samples(job_seq, duration_seconds, cost_usd) VALUES(?, ?, ?)
+                  ON CONFLICT(job_seq) DO NOTHING""", (seq, seconds, float(cost)))
 
 
 def _history_score(abc, path, selection):
@@ -69,7 +82,8 @@ def _history_score(abc, path, selection):
 
 class Queue:
     def __init__(self, data_dir: Path, ace: AceStep | None, poll_interval: float = 2.5, deadline: float = 180,
-                 *, account_exists: Callable[[str], bool] | None = None, can_submit: Callable[[], bool] | None = None):
+                 *, account_exists: Callable[[str], bool] | None = None, can_submit: Callable[[], bool] | None = None,
+                 download_http=None):
         self.root = Path(data_dir)
         self.tracks = self.root / "tracks"
         self.clips = self.root / "queue-clips"
@@ -79,6 +93,7 @@ class Queue:
         self.staging.mkdir(exist_ok=True)
         self.configure_engine("ace_step", ace)
         self.can_submit = can_submit
+        self.download_http = download_http
         self.step_lock = asyncio.Lock()
         self.account_exists = account_exists
         self.poll_interval = poll_interval
@@ -131,11 +146,33 @@ class Queue:
                 db.execute("ALTER TABLE jobs ADD COLUMN instrumental INTEGER NOT NULL DEFAULT 0")
             if "selection" not in columns:
                 db.execute("ALTER TABLE jobs ADD COLUMN selection TEXT")
+            if "runware_result" not in columns:
+                db.execute("ALTER TABLE jobs ADD COLUMN runware_result TEXT")
+                db.execute("ALTER TABLE jobs ADD COLUMN next_download REAL")
+                db.execute("ALTER TABLE jobs ADD COLUMN download_until REAL")
+            db.execute("""CREATE TABLE IF NOT EXISTS runware_samples (
+                job_seq INTEGER PRIMARY KEY, duration_seconds REAL NOT NULL, cost_usd REAL NOT NULL
+            )""")
+            # Backfill existing history, including tracks created by an older panel on the same volume.
+            for row in db.execute("""SELECT seq, runware_result, duration_seconds FROM jobs
+                                     WHERE engine='runware' AND status='ready' AND duration_seconds > 0
+                                       AND seq NOT IN (SELECT job_seq FROM runware_samples)"""):
+                _record_runware_sample(db, row["seq"], row["runware_result"], row["duration_seconds"])
             db.execute(f"CREATE UNIQUE INDEX IF NOT EXISTS single_active ON jobs((1)) WHERE status IN {ACTIVE}")
 
     def configure_engine(self, name, client):
-        adapter = {"ace_step": AceGeneration, "yue2": YueGeneration}[name]
+        if name == "runware" and client:
+            self.bind_legacy_runware_jobs(client)
+        adapter = {"ace_step": AceGeneration, "yue2": YueGeneration, "runware": RunwareGeneration}[name]
         self.engine = adapter(self, client)
+
+    def bind_legacy_runware_jobs(self, client):
+        # Before cloud settings were editable, pending jobs recorded only the
+        # endpoint. Bind those jobs to the credential in use on this upgrade.
+        with self._db() as db:
+            db.execute(f"""UPDATE jobs SET ace_config=? WHERE engine='runware'
+                           AND status IN {BLOCKING} AND ace_config=?""",
+                       (client.configuration_id, client.legacy_configuration_id))
 
     @property
     def engine_name(self):
@@ -286,8 +323,9 @@ class Queue:
             required = self._required(db)
             if required and not self._matches(required["engine"], required["configuration_id"]):
                 raise ValueError("Восстановите генератор сохранённых заявок в глобальных настройках.")
-            if reference is not None and self.engine_name == "yue2":
-                raise ValueError("YuE2 не поддерживает аудиореференсы. Снимите референс перед отправкой.")
+            if reference is not None and self.engine_name != "ace_step":
+                name = "Runware" if self.engine_name == "runware" else "YuE2"
+                raise ValueError(f"{name} не поддерживает аудиореференсы. Снимите референс перед отправкой.")
             payload = self.engine.payload(brief, abc=abc, seed=seed)
             row = db.execute("""
                 INSERT INTO jobs(id, owner, request, brief, payload, usage, created_at, instrumental, engine, ace_config,
@@ -314,7 +352,7 @@ class Queue:
     @staticmethod
     def _metrics(row: sqlite3.Row) -> dict:
         finished = row["status_since"] if row["status"] in {"failed", "uncertain"} else row["ready_at"]
-        if row["engine"] == "yue2" and row["status"] in {"running", "finishing"}:
+        if row["engine"] in {"yue2", "runware"} and row["status"] in {"running", "finishing"}:
             finished = time.time()
         started = row["submitted_at"]
         return {
@@ -326,6 +364,14 @@ class Queue:
     def consumed_ids(self) -> list[str]:
         with self._db() as db:
             return [row[0] for row in db.execute("SELECT id FROM jobs")]
+
+    def runware_statistics(self) -> dict:
+        """Average spend per minute of delivered music across the studios."""
+        with self._db() as db:
+            row = db.execute("""SELECT COUNT(*) AS tracks, TOTAL(duration_seconds) AS duration_seconds,
+                                       TOTAL(cost_usd) AS cost_usd FROM runware_samples""").fetchone()
+        minutes = row["duration_seconds"] / 60
+        return {**dict(row), "cost_per_minute_usd": row["cost_usd"] / minutes if minutes else None}
 
     def state(self, owner: str | None = "admin") -> list[dict]:
         """Return FIFO-ordered jobs. The all-studio history includes each row's owner."""
@@ -349,7 +395,8 @@ class Queue:
             submitted = job.pop("submitted_at")
             identity = job.pop("ace_config")
             ace = job["engine"] == "ace_step"
-            restore = RESTORE_CONFIGURATION if ace else "Восстановите прежние настройки YuE2 для активной заявки."
+            name = {"ace_step": "ACE-Step", "yue2": "YuE2", "runware": "Runware"}[job["engine"]]
+            restore = RESTORE_CONFIGURATION if ace else f"Восстановите прежние настройки {name} для активной заявки."
             mismatch = not self._matches(job["engine"], identity) or self.engine_client is None
             if ace and job["status"] in {"running", "timed_out"} and submitted is not None:
                 deadline = submitted + self.deadline
@@ -357,8 +404,8 @@ class Queue:
                     # Keep the warning timely even during a pending network request.
                     job.update(status="timed_out", stage=TIMEOUT, error=TIMEOUT, progress=None)
                     since = deadline
-            local_finishing = job["engine"] == "yue2" and job["status"] == "finishing"
-            if mismatch and not local_finishing and job["status"] in {"running", "timed_out", "finishing"}:
+            needs_generator = ace or job["status"] != "finishing"
+            if mismatch and needs_generator and job["status"] in {"running", "timed_out", "finishing"}:
                 job.update(stage=restore, error=restore, progress=None)
             job["last_response_seconds"] = None
             if ace and job["status"] in {"running", "timed_out", "finishing"} and since is not None and now - since > 30:
@@ -369,7 +416,7 @@ class Queue:
             job["position"] = None
             if job["status"] == "queued":
                 if mismatch:
-                    job["stage"] = "Ожидаем настройки " + ("ACE-Step" if ace else "YuE2")
+                    job["stage"] = "Ожидаем настройки " + name
                 position = waiting.get(row["owner"], 0) + 1
                 waiting[row["owner"]] = position
                 job["position"] = position
@@ -386,14 +433,18 @@ class Queue:
         seconds = self.measure(self._audio_path(seq, missing["engine"]))
         if seconds is not None:
             with self._db() as db:
-                db.execute("UPDATE jobs SET duration_seconds=? WHERE seq=? AND status='ready' AND duration_seconds IS NULL",
-                           (seconds, seq))
+                measured = db.execute("""UPDATE jobs SET duration_seconds=?
+                                         WHERE seq=? AND status='ready' AND duration_seconds IS NULL
+                                         RETURNING engine, runware_result""", (seconds, seq)).fetchone()
+                if measured and measured["engine"] == "runware":
+                    _record_runware_sample(db, seq, measured["runware_result"], seconds)
 
-    async def history_detail(self, job_id: str, owner: str | None = "admin") -> dict | None:
+    async def history_detail(self, job_id: str, owner: str | None = "admin", *,
+                             include_runware_cost: bool = False) -> dict | None:
         with self._db() as db:
             row = db.execute("""
                 SELECT seq, engine, payload, brief, selection, clip, status, ready_at, status_since, submitted_at,
-                       duration_seconds, usage, instrumental
+                       duration_seconds, usage, instrumental, runware_result
                 FROM jobs WHERE id=:id AND (owner=:owner OR :owner IS NULL) AND status != 'removed'
             """, {"id": job_id, "owner": owner}).fetchone()
         if row is None:
@@ -407,10 +458,21 @@ class Queue:
             if current is None:
                 return None
             detail["duration_seconds"] = current["duration_seconds"]
-        payload = _saved_object(row["payload"])
-        selection = _saved_object(row["selection"]) or {}
+        cloud = row["engine"] == "runware"
+        payload = _saved_json(row["payload"], list if cloud else dict)
+        selection = _saved_json(row["selection"]) or {}
         yue = row["engine"] == "yue2"
         request = (payload or {}).get("request") if yue else payload
+        if cloud and payload and isinstance(payload[0], dict):
+            task = payload[0]
+            request = task.get("settings")
+            metadata = _saved_json(row["runware_result"]) or {}
+            detail["runware"] = {"taskUUID": task.get("taskUUID")}
+            for key in ("seed", "audioUUID"):
+                if key in metadata:
+                    detail["runware"][key] = metadata[key]
+            if include_runware_cost and "cost" in metadata:
+                detail["runware"]["cost"] = metadata["cost"]
         words = request.get("lyrics") if isinstance(request, dict) else None
         options = request.get("options") if yue and isinstance(request, dict) else None
         abc = options.get("abc") if isinstance(options, dict) else None
@@ -419,7 +481,7 @@ class Queue:
         score = None
         if isinstance(abc, str) or has_score:
             score = await asyncio.to_thread(_history_score, abc if isinstance(abc, str) else None, path, selection)
-        return {**detail, "brief": _saved_object(row["brief"]), "payload": payload, "has_reference": row["clip"] is not None,
+        return {**detail, "brief": _saved_json(row["brief"]), "payload": payload, "has_reference": row["clip"] is not None,
                 "engine": row["engine"], "lyrics": words if isinstance(words, str) else None,
                 "has_score": has_score, "score_parameters": score, "reference_name": selection.get("reference_name"),
                 "instrumental": bool(row["instrumental"])}
@@ -451,7 +513,7 @@ class Queue:
             yield row["request"], brief, clip, bool(row["clip"] and clip is None)
 
     def _audio_path(self, seq: int, engine: str):
-        suffix = ".flac" if engine == "yue2" else ".mp3"
+        suffix = ".flac" if engine in {"yue2", "runware"} else ".mp3"
         return self.tracks / f"{seq}{suffix}"
 
     def _media(self, job_id, owner, *, score):
@@ -494,7 +556,7 @@ class Queue:
             db.execute(f"""
                 UPDATE jobs SET status='removed', request='', brief='', stage='', remote_id=NULL,
                     audio_route=NULL, error=NULL, payload=NULL, usage=NULL, selection=NULL,
-                    duration_seconds=NULL, clip=NULL, instrumental=0
+                    runware_result=NULL, next_download=NULL, download_until=NULL, duration_seconds=NULL, clip=NULL, instrumental=0
                     WHERE {filters}
             """, params)
         for row in rows:
@@ -507,6 +569,8 @@ class Queue:
 
     def _delete_files(self, row: sqlite3.Row) -> None:
         self._audio_path(row["seq"], row["engine"]).unlink(missing_ok=True)
+        if row["engine"] == "runware":
+            (self.tracks / f"{row['seq']}.flac.partial").unlink(missing_ok=True)
         if row["engine"] == "yue2":
             (self.tracks / f"{row['seq']}.abc").unlink(missing_ok=True)
             self._clear_stage(row["seq"])
@@ -545,6 +609,9 @@ class Queue:
         for directory in self.tracks.glob(".encoding-*"):
             if directory.is_dir() and not directory.is_symlink():
                 shutil.rmtree(directory)
+        for partial in self.tracks.glob("*.flac.partial"):
+            if partial.name.partition(".")[0].isdecimal():
+                partial.unlink(missing_ok=True)
 
     def active_configuration(self) -> sqlite3.Row | None:
         with self._db() as db:
@@ -567,7 +634,8 @@ class Queue:
                 return None, False
             # Commit the submission intent before sending a non-idempotent POST.
             now = self.now()
-            stage = "Генерируем музыку в YuE2" if self.engine_name == "yue2" else "Отправляем в ACE-Step"
+            stage = {"yue2": "Генерируем музыку в YuE2", "runware": "Генерируем музыку в Runware",
+                     "ace_step": "Отправляем в ACE-Step"}[self.engine_name]
             row = db.execute("""
                 UPDATE jobs SET status='running', stage=?, error=NULL, submitted_at=?, status_since=?, ace_config=?
                 WHERE seq=? RETURNING *
@@ -592,6 +660,8 @@ class Queue:
         assignments = ", ".join(f"{key}=?" for key in values)
         with self._db() as db:
             db.execute(f"UPDATE jobs SET {assignments} WHERE seq=?", (*values.values(), row["seq"]))
+            if row["engine"] == "runware" and values.get("status") == "ready":
+                _record_runware_sample(db, row["seq"], row["runware_result"], values["duration_seconds"])
         if "status" not in values and "stage" in values and values["stage"] != row["stage"]:
             level = logging.WARNING if values.get("error") else logging.INFO
             logger.log(level, "job=%s %s", _job_id(row), values["stage"])
@@ -600,14 +670,15 @@ class Queue:
         now = time.time()
         self._update(row, status="failed" if error else "ready",
                      stage="Ошибка" if error else "Готово", progress=None if error else 100,
-                     error=error, ready_at=None if error else now, audio_route=None, remote_id=None,
+                     error=error, ready_at=None if error else now,
+                     audio_route=row["audio_route"] if error and row["engine"] == "runware" else None, remote_id=None,
                      duration_seconds=duration_seconds)
         started = row["submitted_at"]
         timing = f" за {max(0, now - started):.1f} с" if started is not None else ""
         if error:
             logger.error("job=%s Заявка завершилась ошибкой%s. %s", _job_id(row), timing, error)
         else:
-            format_name = "FLAC" if row["engine"] == "yue2" else "MP3"
+            format_name = self._audio_path(row["seq"], row["engine"]).suffix[1:].upper()
             logger.info("job=%s %s готов%s", _job_id(row), format_name, timing)
 
     async def _step(self):
@@ -616,7 +687,11 @@ class Queue:
             if row is None or row["status"] == "uncertain":
                 return
             runner = self.engine
-            if row["engine"] == "yue2" and row["status"] == "finishing":
+            if row["engine"] == "runware" and not fresh:
+                # Only delivery or closing an interrupted POST remains. Neither needs the original key.
+                if self.engine_name != "runware":
+                    runner = RunwareGeneration(self, None)
+            elif row["engine"] == "yue2" and row["status"] == "finishing":
                 # The completed HTTP response is on disk; encoding requires no GPU or endpoint.
                 if self.engine_name != "yue2":
                     runner = YueGeneration(self, None)

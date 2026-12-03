@@ -11,6 +11,7 @@ from fastapi import FastAPI
 from fastapi.staticfiles import StaticFiles
 
 from app.admin_settings import router as admin_settings
+from app.clients.balances import Balances
 from app.config import Settings
 from app.draft_reviews import DraftReviews
 from app.health import Health, ServiceClient
@@ -43,8 +44,9 @@ def create_app(settings: Settings | None = None, *, transport=None, poll_interva
                 state.presentation = Presentation(state.store)
                 state.refs = References(config.data_dir)
                 state.queue = Queue(config.data_dir, None, poll_interval=poll_interval, deadline=deadline,
-                                    account_exists=state.store.account_exists)
+                                    account_exists=state.store.account_exists, download_http=http)
                 state.runtime = RuntimeSettings(state, config, http)
+                state.balances = Balances(http)
                 state.ensure_model = state.runtime.ensure_model
                 state.reviews = DraftReviews(state)
             except (sqlite3.OperationalError, OSError) as exc:

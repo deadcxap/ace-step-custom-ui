@@ -40,7 +40,8 @@
   <title>Глобальные настройки · {{ branding.name }}</title>
   <link rel="icon" href="{{ branding.logo or '/static/favicon.svg' }}">
   <link rel="stylesheet" href="/static/panel.css">{% include '_theme.html' %}
-  <link rel="stylesheet" href="/static/admin.css"><script defer src="/static/admin.js"></script>
+  <link rel="stylesheet" href="/static/admin.css">
+  <script defer src="/static/service-balance.js"></script><script defer src="/static/admin.js"></script>
 </head><body>
   <header class="masthead"><div class="shell mast-inner">
     {% include '_brand.html' %}
@@ -86,10 +87,11 @@
               <div class="panel stack">
                 <h2>Генератор музыки</h2>
                 <div class="settings-grid">
-                  {{ setting('MUSIC_ENGINE', 'Активный генератор', choices=[('ace_step','ACE-Step'),('yue2','YuE2')]) }}
+                  {{ setting('MUSIC_ENGINE', 'Активный генератор', choices=[('ace_step','ACE-Step'),('yue2','YuE2'),('runware','ACE-Step (Runware, облако)')]) }}
                   <p id="engine-status" class="hint" role="status"></p>
                 </div>
                 <p id="engine-busy" class="hint" hidden></p>
+                <div id="runware-balance" hidden></div>
                 <p id="yue-license" class="notice" hidden>Веса YuE2 распространяются по лицензии CC BY-NC 4.0, только для некоммерческого использования.</p>
                 <button class="text-btn" type="button" id="resume-engine" hidden>Возобновить очередь после проверки YuE2</button>
               </div>
@@ -99,6 +101,15 @@
                   {{ setting('ACE_API_URL', 'Адрес ACE-Step', 'url') }}
                   {{ setting('ACE_API_KEY', 'Ключ API ACE-Step', 'password') }}
                 </div>
+              </div>
+              <div class="panel stack">
+                <h2>ACE-Step через Runware</h2>
+                <div class="settings-grid">
+                  {{ setting('RUNWARE_API_URL', 'Адрес API Runware', 'url') }}
+                  {{ setting('RUNWARE_API_KEY', 'Ключ API Runware', 'password') }}
+                </div>
+                <p class="hint">При смене домена или порта укажите ключ для нового адреса.</p>
+                {{ setting('RUNWARE_MODEL', 'Модель Runware') }}
               </div>
               <div class="panel stack">
                 <h2>YuE2</h2>
@@ -112,6 +123,7 @@
               <div class="panel stack">
                 <h2>OpenRouter</h2>
                 {{ setting('OPENROUTER_API_KEY', 'Ключ API OpenRouter', 'password') }}
+                <div id="openrouter-balance"></div>
                 {% set reasoning_levels = [('none','none'),('minimal','minimal'),('low','low'),('medium','medium'),('high','high'),('xhigh','xhigh'),('max','max')] %}
                 <div class="settings-grid">
                   {{ setting('OPENROUTER_MODEL', 'Модель для черновиков') }}
