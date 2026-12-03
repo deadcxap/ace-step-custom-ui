@@ -13,7 +13,7 @@ from app.usage import Usage, completion_usage
 
 
 BASE_URL = "https://openrouter.ai/api/v1"
-PROMPT = Path(__file__).resolve().parents[2] / "docs" / "song_brief_prompt.md"
+PROMPT = Path(__file__).resolve().parents[1] / "resources" / "song_brief_prompt.md"
 REVIEW_PROMPT = PROMPT.with_name("lyric_review_prompt.md")
 RUNWARE_PROMPT = PROMPT.with_name("song_brief_runware.md")
 

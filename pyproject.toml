@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "musicgen-custom-ui"
-version = "1.9.1"
+version = "2.0.0"
 description = "A streamer's control panel for song requests"
 requires-python = ">=3.12"
 dependencies = [
@@ -28,7 +28,7 @@ browser-test = ["playwright>=1.51,<2"]
 include = ["app*"]
 
 [tool.setuptools.package-data]
-app = ["templates/*.html", "static/*"]
+app = ["templates/*.html", "static/*", "resources/*.md", "resources/*.txt"]
 
 [tool.pytest.ini_options]
 asyncio_mode = "auto"

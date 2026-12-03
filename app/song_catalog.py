@@ -9,7 +9,7 @@ from pydantic import TypeAdapter
 from app.briefs import Tempo
 
 
-CATALOG_DIR = Path(__file__).resolve().parent.parent / "docs" / "v1.5.0"
+CATALOG_DIR = Path(__file__).resolve().parent / "resources"
 MODES = {"## С вокалом": "vocal", "## Без вокала": "instrumental"}
 
 
