@@ -161,8 +161,18 @@ class Queue:
             db.execute(f"CREATE UNIQUE INDEX IF NOT EXISTS single_active ON jobs((1)) WHERE status IN {ACTIVE}")
 
     def configure_engine(self, name, client):
+        if name == "runware" and client:
+            self.bind_legacy_runware_jobs(client)
         adapter = {"ace_step": AceGeneration, "yue2": YueGeneration, "runware": RunwareGeneration}[name]
         self.engine = adapter(self, client)
+
+    def bind_legacy_runware_jobs(self, client):
+        # Before cloud settings were editable, pending jobs recorded only the
+        # endpoint. Bind those jobs to the credential in use on this upgrade.
+        with self._db() as db:
+            db.execute(f"""UPDATE jobs SET ace_config=? WHERE engine='runware'
+                           AND status IN {BLOCKING} AND ace_config=?""",
+                       (client.configuration_id, client.legacy_configuration_id))
 
     @property
     def engine_name(self):

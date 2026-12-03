@@ -7,7 +7,7 @@ import httpx
 import pytest
 from fastapi import FastAPI, HTTPException, Request
 
-from app.config import Settings
+from app.config import RUNWARE_API_URL, RUNWARE_MODEL, Settings
 from app.clients.openrouter import BASE_URL
 from app.health import Health, ServiceClient
 from app.main import create_app
@@ -33,17 +33,19 @@ async def test_runware_health_uses_only_local_configuration_and_persists_selecti
     monkeypatch.delenv("RUNWARE_MODEL", raising=False)
     external = Settings.from_env()
     assert external.runware_key == "local-cloud-secret" and external.runware_key not in repr(external)
-    assert external.runware_model == "runware:ace-step@v1.5-xl-turbo"
-    assert external.runware_url == "https://api.runware.ai/v1"
     config = replace(settings(tmp_path), ace_url="http://ace.test", ace_key="ace-test", yue_url="http://yue.test",
-                     runware_key=external.runware_key, runware_model="test/cloud")
+                     runware_key=external.runware_key, runware_url=external.runware_url,
+                     runware_model=external.runware_model)
     app = create_app(config, transport=httpx.MockTransport(handle), poll_interval=60)
     async with app.router.lifespan_context(app):
         state = app.state
         await state.runtime.update({"MUSIC_ENGINE": "runware"})
         cloud = state.queue.engine_client
-        assert cloud.model == "test/cloud"
-        assert "RUNWARE_API_KEY" not in state.runtime.snapshot()
+        assert (cloud.url, cloud.model) == (RUNWARE_API_URL, RUNWARE_MODEL)
+        fields = state.runtime.snapshot()
+        assert fields["RUNWARE_API_KEY"] == {"source": "external", "value": None}
+        assert fields["RUNWARE_API_URL"] == {"source": "default", "value": RUNWARE_API_URL}
+        assert fields["RUNWARE_MODEL"] == {"source": "default", "value": RUNWARE_MODEL}
         assert "local-cloud-secret" not in str(state.runtime.snapshot())
         assert await state.health.generation_available() and state.health.can_submit()
         assert "ace" not in state.health.probes

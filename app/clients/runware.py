@@ -19,7 +19,7 @@ logger = logging.getLogger("uvicorn.error.panel.runware")
 API_TIMEOUT = 150
 MAX_METADATA = 128 * 1024
 MAX_FLAC = 256 * 1024 * 1024
-MISSING_KEY = "Укажите RUNWARE_API_KEY в окружении контейнера."
+MISSING_KEY = "Укажите ключ API Runware в глобальных настройках или в RUNWARE_API_KEY контейнера."
 LOST_RESULT = "Ответ Runware не получен. Задача могла быть оплачена. Повтор доступен вручную."
 BAD_RESULT = "Runware вернул ответ без пригодного аудиофайла."
 
@@ -105,7 +105,8 @@ class Runware:
         self.url = url
         self.key = key
         self.model = model
-        self.configuration_id = hashlib.sha256(url.encode()).hexdigest()
+        self.legacy_configuration_id = hashlib.sha256(url.encode()).hexdigest()
+        self.configuration_id = hashlib.sha256(f"{url}\0{key}".encode()).hexdigest()
 
     async def health(self):
         if not self.key:

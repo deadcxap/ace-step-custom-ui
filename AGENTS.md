@@ -64,8 +64,10 @@ Twitch channel point requests are deferred. Keep the order queue a separate modu
 - See `docs/TASK.md` for the exact request the app must send.
 
 ## Runware API (проверено 2026-12-02)
-- Read `RUNWARE_API_KEY` only from the server environment. Default endpoint:
-  `https://api.runware.ai/v1`, model `runware:ace-step@v1.5-xl-turbo`.
+- Resolve `RUNWARE_API_KEY`, `RUNWARE_API_URL` and `RUNWARE_MODEL` from global
+  administrator overrides, then the container environment. Encrypt the saved
+  key on the data volume and bind it to its HTTPS origin. Default endpoint
+  is `https://api.runware.ai/v1`, default model is `runware:ace-step@v1.5-xl-turbo`.
 - Send one bearer-authenticated POST with a JSON array containing one
   `audioInference` task (UUIDv4, style, duration, FLAC, includeCost and settings).
   Match the returned `data` entry by taskUUID. Store audioUUID, seed, cost and

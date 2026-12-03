@@ -26,8 +26,8 @@ class Settings:
     yue_guidance: str = ""
     yue_steps: str = ""
     runware_key: str = field(default="", repr=False)
-    runware_url: str = RUNWARE_API_URL
-    runware_model: str = RUNWARE_MODEL
+    runware_url: str = ""
+    runware_model: str = ""
 
     @classmethod
     def from_env(cls):
@@ -47,6 +47,6 @@ class Settings:
             yue_guidance=os.getenv("YUE_GUIDANCE_SCALE", ""),
             yue_steps=os.getenv("YUE_NUM_INFERENCE_STEPS", ""),
             runware_key=os.getenv("RUNWARE_API_KEY", ""),
-            runware_url=os.getenv("RUNWARE_API_URL") or RUNWARE_API_URL,
-            runware_model=os.getenv("RUNWARE_MODEL") or RUNWARE_MODEL,
+            runware_url=os.getenv("RUNWARE_API_URL", ""),
+            runware_model=os.getenv("RUNWARE_MODEL", ""),
         )

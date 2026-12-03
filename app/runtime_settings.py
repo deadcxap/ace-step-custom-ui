@@ -20,6 +20,7 @@ from app.clients.ace_step import AceStep
 from app.clients.runware import MISSING_KEY as RUNWARE_UNSET, Runware
 from app.clients.yue2 import Yue2
 from app.clients.openrouter import BASE_URL, OpenRouter, OpenRouterError
+from app.config import RUNWARE_API_URL, RUNWARE_MODEL
 from app.health import check_endpoint
 
 
@@ -27,20 +28,23 @@ FIELDS = {
     "MUSIC_ENGINE": "music_engine", "YUE_API_URL": "yue_url",
     "YUE_GUIDANCE_SCALE": "yue_guidance", "YUE_NUM_INFERENCE_STEPS": "yue_steps",
     "ACE_API_URL": "ace_url", "ACE_API_KEY": "ace_key",
+    "RUNWARE_API_URL": "runware_url", "RUNWARE_API_KEY": "runware_key", "RUNWARE_MODEL": "runware_model",
     "OPENROUTER_API_KEY": "router_key", "OPENROUTER_MODEL": "model",
     "OPENROUTER_REASONING_EFFORT": "effort", "FORWARDED_ALLOW_IPS": "forwarded_allow_ips",
     "OPENROUTER_REVIEW_MODEL": "review_model", "OPENROUTER_REVIEW_REASONING_EFFORT": "review_effort",
     "UVICORN_LOG_LEVEL": "log_level",
 }
 RUNTIME_KEYS = frozenset(FIELDS)
-SECRETS = {"ACE_API_KEY", "OPENROUTER_API_KEY"}
+SECRETS = {"ACE_API_KEY", "OPENROUTER_API_KEY", "RUNWARE_API_KEY"}
 DEFAULTS = {"MUSIC_ENGINE": "ace_step", "YUE_GUIDANCE_SCALE": "1", "YUE_NUM_INFERENCE_STEPS": "8",
+            "RUNWARE_API_URL": RUNWARE_API_URL, "RUNWARE_MODEL": RUNWARE_MODEL,
             "OPENROUTER_REASONING_EFFORT": "low", "OPENROUTER_REVIEW_MODEL": "particle-ai/particle-1",
             "OPENROUTER_REVIEW_REASONING_EFFORT": "low", "FORWARDED_ALLOW_IPS": "127.0.0.1,::1",
             "UVICORN_LOG_LEVEL": "info"}
 ACE_KEYS = {"ACE_API_URL", "ACE_API_KEY"}
 YUE_KEYS = {"YUE_API_URL", "YUE_GUIDANCE_SCALE", "YUE_NUM_INFERENCE_STEPS"}
-ENGINE_CONNECTION_KEYS = {"ace_step": ACE_KEYS, "yue2": {"YUE_API_URL"}, "runware": set()}
+RUNWARE_KEYS = {"RUNWARE_API_URL", "RUNWARE_API_KEY", "RUNWARE_MODEL"}
+ENGINE_CONNECTION_KEYS = {"ace_step": ACE_KEYS, "yue2": {"YUE_API_URL"}, "runware": RUNWARE_KEYS}
 ENGINE_NAMES = {"ace_step": "ACE-Step", "yue2": "YuE2", "runware": "ACE-Step (Runware, облако)"}
 ROUTER_KEYS = {"OPENROUTER_API_KEY", "OPENROUTER_MODEL", "OPENROUTER_REASONING_EFFORT"}
 REVIEW_FIELDS = {"OPENROUTER_REVIEW_MODEL", "OPENROUTER_REVIEW_REASONING_EFFORT"}
@@ -54,7 +58,7 @@ def _validate(key, value):
     if not isinstance(value, str) or not value.strip() or len(value) > 4096:
         raise ValueError(f"Проверьте значение {key}.")
     value = value.strip()
-    if key in SECRETS or key == "RUNWARE_API_KEY":
+    if key in SECRETS:
         if not value.isascii() or any(not 33 <= ord(c) <= 126 for c in value):
             raise ValueError(f"Проверьте формат ключа {key}.")
     elif key in {"ACE_API_URL", "YUE_API_URL", "RUNWARE_API_URL"}:
@@ -71,6 +75,8 @@ def _validate(key, value):
         if key == "RUNWARE_API_URL" and url.scheme != "https":
             raise ValueError("Для RUNWARE_API_URL укажите HTTPS-адрес.")
         value = value.rstrip("/")
+    elif key == "RUNWARE_MODEL" and (not value.isprintable() or any(c.isspace() for c in value)):
+        raise ValueError("Укажите идентификатор модели Runware без пробелов.")
     elif key == "MUSIC_ENGINE" and value not in ENGINE_NAMES:
         raise ValueError("Выберите ACE-Step, YuE2 или Runware.")
     elif key == "YUE_NUM_INFERENCE_STEPS":
@@ -102,26 +108,19 @@ def _validate(key, value):
     return value
 
 
+def _origin(url):
+    return str(httpx.URL(url).copy_with(path="")) if url else None
+
+
 class RuntimeSettings:
     def __init__(self, state, config, http):
         self.state = state
         self.http = http
-        # The cloud endpoint and its bearer key belong to the same deployment.
-        # Neither can be changed through the web panel.
-        self.runware_client = None
-        self.runware_issue = RUNWARE_UNSET
-        if config.runware_key.strip():
-            try:
-                url = _validate("RUNWARE_API_URL", config.runware_url)
-                key = _validate("RUNWARE_API_KEY", config.runware_key)
-                model = _validate("RUNWARE_MODEL", config.runware_model)
-                self.runware_client = Runware(http, url, key, model)
-            except ValueError as exc:
-                self.runware_issue = str(exc)
         self.lock = asyncio.Lock()
         self.review_lock = asyncio.Lock()
         self.key_path = Path(config.data_dir) / ".private" / "settings.key"
         self.external = {name: getattr(config, attr) for name, attr in FIELDS.items()}
+        self.external_key_origin = _origin(self._resolve({})["RUNWARE_API_URL"])
         self.overrides = {}
         with state.store.connect() as db:
             db.execute("CREATE TABLE IF NOT EXISTS global_override (name TEXT PRIMARY KEY, value TEXT NOT NULL)")
@@ -130,6 +129,9 @@ class RuntimeSettings:
                     if name in SECRETS:
                         try:
                             value = self._cipher(create=False).decrypt(value.encode()).decode()
+                            if name == "RUNWARE_API_KEY":
+                                origin, value = value.split("\n", 1)
+                                self.overrides["runware_key_origin"] = origin
                         except (InvalidToken, OSError, ValueError):
                             raise RuntimeError("Не удалось прочитать сохранённый ключ API. Восстановите файл .private/settings.key из копии этого тома.") from None
                     self.overrides[name] = value
@@ -165,7 +167,7 @@ class RuntimeSettings:
             except ValueError:
                 # A bad external setting must not prevent the admin from correcting it in the UI.
                 # With an explicitly configured reviewer, keep paid reviews paused until corrected.
-                values[name] = None if name in REVIEW_FIELDS else DEFAULTS.get(name)
+                values[name] = None if name in REVIEW_FIELDS or name in RUNWARE_KEYS else DEFAULTS.get(name)
         return values
 
     def snapshot(self):
@@ -180,6 +182,16 @@ class RuntimeSettings:
             result[name] = {"source": source, "value": None if source == "external" or name in SECRETS else self.values[name]}
         return result
 
+    def _runware_connection(self, values, overrides):
+        url, key, model = (values[name] for name in ("RUNWARE_API_URL", "RUNWARE_API_KEY", "RUNWARE_MODEL"))
+        if not url or not model:
+            return None, "Проверьте HTTPS-адрес API и модель Runware в глобальных настройках."
+        if not key:
+            return None, RUNWARE_UNSET
+        if _origin(url) != overrides.get("runware_key_origin", self.external_key_origin):
+            return None, "Для этого адреса Runware введите ключ API в глобальных настройках."
+        return Runware(self.http, url, key, model), None
+
     def _engine_client(self, values):
         if values["MUSIC_ENGINE"] == "runware":
             return self.runware_client
@@ -191,13 +203,17 @@ class RuntimeSettings:
             return AceStep(self.http, values["ACE_API_URL"], values["ACE_API_KEY"])
         return None
 
-    def _check_engine_change(self, values):
+    def _check_engine_change(self, values, overrides):
         required = self.state.queue.required_configuration()
         if required is None:
             return
-        client = self._engine_client(values)
+        if values["MUSIC_ENGINE"] == "runware":
+            client, _ = self._runware_connection(values, overrides)
+        else:
+            client = self._engine_client(values)
+        identities = (getattr(client, "configuration_id", None), getattr(client, "legacy_configuration_id", None))
         if (values["MUSIC_ENGINE"] != required["engine"] or
-                required["configuration_id"] and required["configuration_id"] != getattr(client, "configuration_id", None)):
+                required["configuration_id"] and required["configuration_id"] not in identities):
             raise HTTPException(409, "Очередь занята. Дождитесь завершения заявок или восстановите исходное подключение.")
 
     async def require_engine(self, expected):
@@ -223,11 +239,21 @@ class RuntimeSettings:
                     overrides[key] = value
             values = self._resolve(overrides)
             changed = {key for key in FIELDS if self.values[key] != values[key]}
+            if "RUNWARE_API_KEY" in patch:
+                if patch["RUNWARE_API_KEY"] is None:
+                    overrides.pop("runware_key_origin", None)
+                else:
+                    origin = _origin(values["RUNWARE_API_URL"])
+                    if not origin:
+                        raise ValueError("Укажите корректный HTTPS-адрес перед сохранением ключа Runware.")
+                    overrides["runware_key_origin"] = origin
+                if overrides.get("runware_key_origin") != self.overrides.get("runware_key_origin"):
+                    changed.add("RUNWARE_API_KEY")
             if "UVICORN_LOG_LEVEL" in patch:
                 changed.add("UVICORN_LOG_LEVEL")
             connection_keys = ENGINE_CONNECTION_KEYS[values["MUSIC_ENGINE"]]
             if "MUSIC_ENGINE" in changed or changed & connection_keys:
-                self._check_engine_change(values)
+                self._check_engine_change(values, overrides)
             with self.state.store.connect() as db:
                 db.execute("BEGIN IMMEDIATE")
                 for name, value in patch.items():
@@ -235,6 +261,9 @@ class RuntimeSettings:
                         db.execute("DELETE FROM global_override WHERE name=?", (name,))
                     else:
                         if name in SECRETS:
+                            if name == "RUNWARE_API_KEY":
+                                # Keep the bearer secret and its intended recipient in one encrypted record.
+                                value = overrides["runware_key_origin"] + "\n" + value
                             value = self._cipher(create=True).encrypt(value.encode()).decode()
                         db.execute("INSERT OR REPLACE INTO global_override(name,value) VALUES (?,?)", (name, value))
                 if persist is not None:
@@ -247,6 +276,11 @@ class RuntimeSettings:
         values = self.values
         health = self.state.health
         engine = values["MUSIC_ENGINE"]
+        if changed & RUNWARE_KEYS:
+            self.runware_client, self.runware_issue = self._runware_connection(values, self.overrides)
+            if engine != "runware" and self.runware_client:
+                # The container may have switched engines since the legacy job was approved.
+                self.state.queue.bind_legacy_runware_jobs(self.runware_client)
         connection_changed = "MUSIC_ENGINE" in changed or bool(changed & ENGINE_CONNECTION_KEYS[engine])
         if connection_changed or (engine == "yue2" and changed & YUE_KEYS):
             self.state.queue.configure_engine(engine, self._engine_client(values))
