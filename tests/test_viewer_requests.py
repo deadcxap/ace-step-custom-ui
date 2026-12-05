@@ -3,6 +3,7 @@ import base64
 import gzip
 import json
 import re
+from pathlib import PureWindowsPath
 
 import httpx
 
@@ -70,6 +71,11 @@ async def test_bot_delivery_is_private_and_deduplicated(studio_settings, upstrea
         subaction = json.loads(gzip.decompress(content[4:]))["data"]["actions"][0]["subActions"][0]
         assert base64.b64decode(subaction["byteCode"]) == (await owner.get("/static/streamerbot-action.cs")).content
         assert first_key.encode() not in base64.b64decode(subaction["byteCode"])
+        references = [PureWindowsPath(path) for path in subaction["references"]]
+        assert {path.name for path in references if path.is_absolute()} >= {
+            "mscorlib.dll", "System.dll", "System.Core.dll"}
+        assert PureWindowsPath("Newtonsoft.Json.dll") in references
+        assert all(path.name != "System.Net.Http.dll" for path in references)
 
 
 async def test_double_accept_and_rejection_during_preparation(studio_settings, upstream):

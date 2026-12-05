@@ -1,21 +1,15 @@
 using System;
 using System.Globalization;
-using System.Net.Http;
-using System.Net.Http.Headers;
+using System.Net;
 using System.Text;
 using System.Text.RegularExpressions;
 using System.Threading;
-using System.Threading.Tasks;
 using Newtonsoft.Json;
 
 public class CPHInline
 {
     private const string Command = "!песня";
-    private static readonly HttpClient Client = new HttpClient(new HttpClientHandler
-    {
-        AllowAutoRedirect = false,
-        UseCookies = false
-    }) { Timeout = TimeSpan.FromSeconds(5) };
+    private const int TimeoutMs = 5000;
 
     public bool Execute()
     {
@@ -55,7 +49,7 @@ public class CPHInline
         {
             kind = commandTriggered ? "chat" : (amount != null ? "donation" : "custom");
         }
-        string data = JsonConvert.SerializeObject(new
+        byte[] data = Encoding.UTF8.GetBytes(JsonConvert.SerializeObject(new
         {
             event_id = Argument("musicgenEventId", "donationId", "messageId") ?? Guid.NewGuid().ToString("N"),
             event_type = kind,
@@ -64,32 +58,25 @@ public class CPHInline
             author = Argument("musicgenAuthor", "userName", "user", "donorName", "daName"),
             amount = Regex.IsMatch(amount ?? "", @"\A[0-9]{1,14}([.,][0-9]{1,6})?\z") ? amount : null,
             currency = Regex.IsMatch(currency ?? "", @"\A[A-Za-z]{3}\z") ? currency : null
-        });
+        }));
 
         for (int attempt = 0; attempt < 2; attempt++)
         {
             try
             {
-                using (var request = new HttpRequestMessage(HttpMethod.Post, endpoint))
+                int status = Send(endpoint, key, data);
+                if (status >= 200 && status < 300)
                 {
-                    request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", key);
-                    request.Content = new StringContent(data, Encoding.UTF8, "application/json");
-                    using (var response = Client.SendAsync(request).GetAwaiter().GetResult())
-                    {
-                        if (response.IsSuccessStatusCode)
-                        {
-                            return true;
-                        }
-                        int status = (int)response.StatusCode;
-                        if (attempt > 0 || (status != 408 && status < 500))
-                        {
-                            CPH.LogWarn("MusicGen: панель отклонила отправку (HTTP " + status + ").");
-                            return false;
-                        }
-                    }
+                    CPH.LogInfo("MusicGen: панель ответила HTTP " + status + ".");
+                    return true;
+                }
+                if (attempt > 0 || (status != 408 && status < 500))
+                {
+                    CPH.LogWarn("MusicGen: панель отклонила отправку (HTTP " + status + ").");
+                    return false;
                 }
             }
-            catch (Exception error) when (error is HttpRequestException || error is TaskCanceledException)
+            catch (WebException)
             {
                 if (attempt > 0)
                 {
@@ -100,6 +87,36 @@ public class CPHInline
             Thread.Sleep(500);
         }
         return false;
+    }
+
+    private static int Send(Uri endpoint, string key, byte[] data)
+    {
+        var request = WebRequest.CreateHttp(endpoint);
+        request.Method = "POST";
+        request.AllowAutoRedirect = false;
+        request.Timeout = TimeoutMs;
+        request.ReadWriteTimeout = TimeoutMs;
+        request.ContentType = "application/json; charset=utf-8";
+        request.ContentLength = data.Length;
+        request.Headers[HttpRequestHeader.Authorization] = "Bearer " + key;
+        try
+        {
+            using (var stream = request.GetRequestStream())
+            {
+                stream.Write(data, 0, data.Length);
+            }
+            using (var response = (HttpWebResponse)request.GetResponse())
+            {
+                return (int)response.StatusCode;
+            }
+        }
+        catch (WebException error) when (error.Response is HttpWebResponse response)
+        {
+            using (response)
+            {
+                return (int)response.StatusCode;
+            }
+        }
     }
 
     private string Argument(params string[] names)

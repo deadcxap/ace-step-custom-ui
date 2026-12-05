@@ -21,6 +21,9 @@ from app.sources.viewers import ViewerEvent, ViewerRequests
 router = APIRouter()
 SETTINGS = "/api/integrations/streamerbot"
 TOKEN_PATTERN = re.compile(r"[A-Za-z0-9_-]{43}")
+# Streamer.bot 1.x resolves bare assembly names against its app folder.
+# Its portable archive ships Newtonsoft.Json while .NET Framework provides the base assemblies.
+FRAMEWORK64 = r"C:\Windows\Microsoft.NET\Framework64\v4.0.30319"
 
 
 class Event(BaseModel):
@@ -95,7 +98,13 @@ async def action_import():
     code = {
         "id": "16ad9ed9-3634-44f4-bd45-1edcbfbaadb3", "type": 99999, "enabled": True, "index": 0,
         "name": name, "byteCode": base64.b64encode(source).decode("ascii"),
-        "references": ["System.Net.Http.dll", "Newtonsoft.Json.dll"], "precompile": False,
+        "references": [
+            FRAMEWORK64 + r"\mscorlib.dll",
+            FRAMEWORK64 + r"\System.dll",
+            FRAMEWORK64 + r"\System.Core.dll",
+            "Newtonsoft.Json.dll",
+        ],
+        "precompile": False,
         "delayStart": False, "parentId": None, "weight": 0.0, "saveResultToVariable": False,
     }
     action = {
@@ -103,7 +112,7 @@ async def action_import():
         "group": "MusicGen", "queue": None, "triggers": [], "subActions": [code], "collapsedGroups": [],
     }
     export = {
-        "meta": {"name": name, "version": "1.0.0", "author": "MusicGen Custom UI", "minimumVersion": "1.0.0"},
+        "meta": {"name": name, "version": "1.0.1", "author": "MusicGen Custom UI", "minimumVersion": "1.0.0"},
         "data": {"actions": [action], "queues": [], "commands": [], "websocketServers": [],
                  "websocketClients": [], "timers": []},
         "version": 23, "exportedFrom": "1.0.5", "minimumVersion": "1.0.0",
