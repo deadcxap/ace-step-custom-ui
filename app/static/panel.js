@@ -438,6 +438,17 @@ function selectNewDraft(draft) {
   displayDraft(draft);
   renderDraftList();
 }
+async function openViewerDraft(path, decision) {
+  if (draftBusy || creating) return;
+  const save = persistDraft();
+  setDraftBusy(true);
+  try {
+    await save;
+    selectNewDraft(await api(path + "/accept", "POST", decision));
+    await refresh();
+  } finally { setDraftBusy(false); }
+  el("brief-style").focus();
+}
 el("request-form").addEventListener("submit", async event => {
   event.preventDefault();
   const request = el("request").value.trim();
@@ -1149,7 +1160,7 @@ async function refresh() {
   message("model-error", state.model_error || "");
   updateCreateButtons();
   el("regen-draft").disabled = draftBusy;
-  renderDraftList(); renderJobs(); renderConnection(); handleReady();
+  renderDraftList(); renderJobs(); renderViewerRequests(state.viewer_requests); renderConnection(); handleReady();
 }
 async function poll() {
   await refresh();
@@ -1545,4 +1556,6 @@ el("reference-form").addEventListener("submit", async event => {
   }
 });
 document.querySelector('form[action="/logout"]').addEventListener("submit", clearStudioCache);
+const renderViewerRequests = createViewerInbox();
+initIntegrations();
 poll();

@@ -106,6 +106,15 @@ h2 { font-size: clamp(1.16rem,2vw,1.48rem); line-height: 1.2; font-weight: 675; 
 .item-title,.player-title { font-size: .98rem; line-height: 1.45; font-weight: 625; overflow-wrap: anywhere; }
 .job .meta,.job p,.job .progress-track { margin-top: .35rem; }
 .job .text-btn { padding: .25rem 0; }
+#viewer-requests { max-height: 32rem; overflow: auto; }
+.viewer-text { white-space: pre-wrap; overflow-wrap: anywhere; }
+.viewer-item .actions { margin-top: .65rem; }
+.viewer-item details { margin-top: .35rem; }
+.viewer-item details summary { color: var(--muted); font-size: .85rem; cursor: pointer; }
+.integration-settings-link,.integration-section + .integration-section { border-top: 1px solid var(--line); margin-top: 1rem; padding-top: 1rem; }
+.reward-grid { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(100%,9rem),1fr)); gap: .65rem; }
+#twitch-color { width: 100%; min-height: 2.45rem; }
+#twitch-icon { object-fit: contain; border-radius: .35rem; }
 .progress-track { --progress-fill: color-mix(in srgb,var(--accent) 25%,#343a34); position: relative; isolation: isolate; overflow: hidden; border: 1px solid #5c6052; border-radius: .42rem; background: #303730; }
 .progress-track progress { position: absolute; inset: 0; appearance: none; width: 100%; height: 100%; margin: 0; border: 0; background: #303730; color: var(--progress-fill); }
 .progress-track progress::-webkit-progress-bar { background: #303730; }
