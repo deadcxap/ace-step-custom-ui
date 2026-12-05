@@ -4,6 +4,7 @@ from uuid import uuid4
 
 
 PREPARATION_LEASE = 120
+VIEWER_PAGE_SIZE = 6
 
 
 @dataclass(frozen=True)
@@ -126,22 +127,28 @@ class ViewerRequests:
         drafts = {draft_id} if studio.draft(draft_id) else set()
         return self._status(row, drafts, self.queue.job_outcomes(studio.owner, [draft_id]))
 
-    def snapshot(self, owner, drafts):
+    def snapshot(self, owner, drafts, page=1):
         with self.store.connect() as db:
             self._recover_preparations(db, owner)
-            pending = db.execute(
-                "SELECT COUNT(*) FROM viewer_request WHERE owner=? AND state='pending'", (owner,)).fetchone()[0]
+            if not db.in_transaction:
+                db.execute("BEGIN")
+            counts = db.execute("""
+                SELECT COUNT(*) AS total, COUNT(*) FILTER (WHERE state='pending') AS pending
+                FROM viewer_request WHERE owner=?
+                """, (owner,)).fetchone()
+            pages = max(1, (counts["total"] + VIEWER_PAGE_SIZE - 1) // VIEWER_PAGE_SIZE)
+            page = min(page, pages)
             rows = db.execute("""
                 SELECT * FROM viewer_request WHERE owner=?
                 ORDER BY CASE state WHEN 'pending' THEN 0 WHEN 'preparing' THEN 1 ELSE 2 END,
                          CASE WHEN state='pending' THEN received ELSE -received END, id
-                LIMIT 50
-                """, (owner,)).fetchall()
+                LIMIT ? OFFSET ?
+                """, (owner, VIEWER_PAGE_SIZE, (page - 1) * VIEWER_PAGE_SIZE)).fetchall()
         outcomes = self.queue.job_outcomes(owner, [row["draft_id"] for row in rows if row["draft_id"]])
         draft_ids = {draft["id"] for draft in drafts}
         keys = ("id", "source", "platform", "event_type", "author", "amount", "currency", "original_text", "request",
                 "received", "revision", "draft_id", "error", "remote_status")
-        return {"pending": pending, "items": [
+        return {"pending": counts["pending"], "page": page, "pages": pages, "items": [
             {**{key: row[key] for key in keys}, "status": self._status(row, draft_ids, outcomes),
              "twitch_sync_pending": bool(row["resolution"] or
                                          (row["remote_status"] == "UNFULFILLED"

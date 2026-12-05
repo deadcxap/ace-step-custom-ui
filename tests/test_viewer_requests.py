@@ -110,8 +110,50 @@ async def test_double_accept_and_rejection_during_preparation(studio_settings, u
         assert (await client.get("/api/state")).json()["drafts"] == []
 
 
-async def test_viewer_inbox_opens_the_existing_draft_editor(studio):
+async def test_viewer_pages_include_requests_beyond_the_first_fifty(studio_settings, upstream):
+    app = create_app(studio_settings, transport=upstream.transport())
+    async with (
+        app.router.lifespan_context(app),
+        httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://panel.test") as client,
+    ):
+        assert (await client.post("/login", data={"username": "demo", "password": "demo"})).status_code == 303
+        empty = (await client.get("/api/state", params={"viewer_page": 2})).json()["viewer_requests"]
+        assert empty == {"pending": 0, "page": 1, "pages": 1, "items": []}
+
+        token = (await client.post(BOT + "/key")).json()["token"]
+        headers = {"Authorization": "Bearer " + token}
+        ids = []
+        for number in range(55):
+            result = await client.post(BOT + "/events", headers=headers, json=event(id=f"donation-{number}"))
+            assert result.status_code == 201
+            ids.append(result.json()["id"])
+
+        for page in range(1, 11):
+            inbox = (await client.get("/api/state", params={"viewer_page": page})).json()["viewer_requests"]
+            assert (inbox["page"], inbox["pages"], inbox["pending"]) == (page, 10, 55)
+            assert [item["id"] for item in inbox["items"]] == ids[6 * (page - 1):6 * page]
+
+        (await client.post(f"{VIEWERS}/{ids[0]}/reject", json={"revision": 0})).raise_for_status()
+        last = (await client.get("/api/state", params={"viewer_page": 20})).json()["viewer_requests"]
+        assert (last["page"], last["pages"], last["pending"]) == (10, 10, 54)
+        assert [(item["id"], item["status"]) for item in last["items"]] == [(ids[0], "rejected")]
+
+
+async def test_viewer_inbox_keeps_its_page_and_opens_the_existing_draft_editor(studio):
     from playwright.async_api import expect
+
+    tabs = studio.get_by_role("tablist", name="Заявки")
+    manual = tabs.get_by_role("tab", name="Новая заявка", exact=True)
+    viewers = tabs.get_by_role("tab", name="Заявки зрителей", exact=True)
+    inbox = studio.get_by_role("tabpanel", name="Заявки зрителей", exact=True)
+    manual_text = studio.get_by_role("textbox", name="О чём будет песня?")
+    await expect(manual).to_have_attribute("aria-selected", "true")
+    await expect(tabs.get_by_role("tab").nth(1)).to_have_attribute("id", "viewer-request-tab")
+    await manual_text.fill("Черновой текст ручной заявки")
+    await manual.press("ArrowRight")
+    await expect(viewers).to_be_focused()
+    await expect(inbox.get_by_text("Заявок зрителей пока нет.")).to_be_visible()
+    await expect(manual_text).to_be_hidden()
 
     await studio.get_by_role("button", name="Настройки", exact=True).click()
     await studio.get_by_role("button", name="Интеграции", exact=True).click()
@@ -121,13 +163,37 @@ async def test_viewer_inbox_opens_the_existing_draft_editor(studio):
     assert len(token) == 43
     await studio.locator("#integrations-dialog [data-close]").click()
     await studio.locator("#settings-dialog [data-close]").click()
-    result = await studio.request.post(BOT + "/events", headers={"Authorization": "Bearer " + token}, data=event())
+    headers = {"Authorization": "Bearer " + token}
+    for number in range(6):
+        result = await studio.request.post(BOT + "/events", headers=headers,
+                                           data=event(id=f"test-{number}", text=f"!песня Тестовая заявка {number}"))
+        assert result.status == 201
+    result = await studio.request.post(BOT + "/events", headers=headers, data=event())
     assert result.status == 201
-    inbox = studio.get_by_role("region", name="Заявки зрителей")
-    await expect(inbox.get_by_text("Синтвейв про ночной поезд", exact=True)).to_be_visible(timeout=5000)
+    await expect(studio.locator("#viewer-count")).to_have_text("7", timeout=5000)
+    await expect(inbox.get_by_role("article")).to_have_count(6)
+    previous_page = inbox.get_by_role("button", name="Назад", exact=True)
+    next_page = inbox.get_by_role("button", name="Далее", exact=True)
+    await expect(previous_page).to_be_disabled()
+    await next_page.click()
+    await expect(inbox.get_by_text("Страница 2 из 2")).to_be_visible()
+    await expect(inbox.get_by_role("article")).to_have_count(1)
+    await expect(next_page).to_be_disabled()
+    await previous_page.click()
+    await expect(inbox.get_by_text("Страница 1 из 2")).to_be_visible()
+    await next_page.click()
+    await expect(inbox.get_by_text("Синтвейв про ночной поезд", exact=True)).to_be_visible()
+
+    async with studio.expect_response(lambda response: response.url.endswith("/api/state?viewer_page=2")):
+        await manual.click()
+        await expect(manual_text).to_have_value("Черновой текст ручной заявки")
+        await viewers.click()
+    await expect(inbox.get_by_text("Страница 2 из 2")).to_be_visible()
     await inbox.get_by_role("button", name="Изменить").click()
     await studio.get_by_label("Описание трека", exact=True).fill("Лоуфай про синий поезд")
     await studio.locator("#viewer-edit").get_by_role("button", name="Сохранить").click()
     await expect(inbox.get_by_text("Лоуфай про синий поезд", exact=True)).to_be_visible()
     await inbox.get_by_role("button", name="Принять").click()
     await expect(studio.locator("#draft-request")).to_have_text("Лоуфай про синий поезд")
+    await expect(studio.locator("#brief-style")).to_be_focused()
+    await expect(studio.locator("#viewer-count")).to_have_text("6")

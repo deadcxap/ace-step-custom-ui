@@ -10,7 +10,7 @@ from typing import Annotated, Literal
 from weakref import WeakValueDictionary
 from urllib.parse import parse_qsl, urlsplit
 
-from fastapi import Depends, FastAPI, File, Form, HTTPException, Request, UploadFile
+from fastapi import Depends, FastAPI, File, Form, HTTPException, Query, Request, UploadFile
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, RedirectResponse
 from fastapi.templating import Jinja2Templates
@@ -271,12 +271,12 @@ def attach_routes(app: FastAPI):
         return templates.TemplateResponse(request=request, name="admin.html")
 
     @app.get("/api/state")
-    async def current_state(studio: SignedInStudio, request: Request):
+    async def current_state(studio: SignedInStudio, request: Request, viewer_page: Annotated[int, Query(ge=1)] = 1):
         jobs = state.queue.state(studio.history_owner)
         drafts = studio.store.drafts()
         result = {"drafts": drafts, "jobs": jobs, "presets": studio.refs.presets(),
                   "engine": state.queue.engine_name, "settings": studio.store.settings(),
-                  "viewer_requests": state.viewers.snapshot(studio.owner, drafts),
+                  "viewer_requests": state.viewers.snapshot(studio.owner, drafts, viewer_page),
                   "model_error": state.model_error, "health": state.health.snapshot()}
         if studio.is_admin:
             names = {user["id"]: user["username"] for user in state.store.users(request.cookies.get(COOKIE))}

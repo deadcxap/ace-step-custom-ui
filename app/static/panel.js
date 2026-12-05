@@ -28,7 +28,7 @@ function report(error, target = "error") {
 }
 async function api(path, method = "GET", data) {
   const options = {method, headers: {"X-Studio-Id": studioId}, credentials: "same-origin", cache: "no-store"};
-  if (path === "/api/state") options.signal = AbortSignal.timeout(5000);
+  if (path === "/api/state" || path.startsWith("/api/state?")) options.signal = AbortSignal.timeout(5000);
   if (data instanceof FormData) options.body = data;
   else if (data !== undefined) {
     options.headers["Content-Type"] = "application/json";
@@ -118,6 +118,7 @@ let preparingScore = false;
 let creating = false;
 let refreshing = 0;
 let stateVersion = 0;
+let viewerRequestPage = 1;
 let knownReady = null;
 let playerId = null;
 let stagedTrack = null; // "ready", "history" or "requested" until playback starts.
@@ -1140,9 +1141,10 @@ window.addEventListener("scroll", positionHealthPopover, {passive: true});
 
 async function refresh() {
   const sequence = ++refreshing, version = stateVersion;
+  const path = viewerRequestPage === 1 ? "/api/state" : `/api/state?viewer_page=${viewerRequestPage}`;
   let latest;
   try {
-    latest = await api("/api/state");
+    latest = await api(path);
     if (!latest || !Array.isArray(latest.jobs)) throw new Error("Не удалось прочитать состояние панели.");
   } catch {
     if (sequence !== refreshing) return;
@@ -1156,6 +1158,7 @@ async function refresh() {
   lastPanelSuccess = Date.now() / 1000;
   if (version !== stateVersion) { renderConnection(); return; }
   state = latest;
+  viewerRequestPage = state.viewer_requests?.page ?? 1;
   state.history ??= state.jobs;
   message("model-error", state.model_error || "");
   updateCreateButtons();
@@ -1556,6 +1559,9 @@ el("reference-form").addEventListener("submit", async event => {
   }
 });
 document.querySelector('form[action="/logout"]').addEventListener("submit", clearStudioCache);
-const renderViewerRequests = createViewerInbox();
+const renderViewerRequests = createViewerInbox(page => {
+  viewerRequestPage = page;
+  return refresh();
+});
 initIntegrations();
 poll();

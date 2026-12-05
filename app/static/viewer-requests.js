@@ -1,6 +1,6 @@
 "use strict";
 
-function createViewerInbox() {
+function createViewerInbox(loadPage) {
   const stages = {
     pending: "На модерации", preparing: "Готовим черновик…", draft: "Черновик готов",
     queued: "В очереди", generating: "Генерируем трек", ready: "Трек готов",
@@ -8,8 +8,34 @@ function createViewerInbox() {
     uncertain: "Генерация ожидает проверки", rejected: "Отклонена", closed: "Закрыта",
   };
   const dialog = el("viewer-edit");
+  const viewerTab = el("viewer-request-tab");
+  const tabs = [...el("request-tabs").querySelectorAll('[role="tab"]')];
+  const prev = el("viewer-prev"), next = el("viewer-next");
   let editing;
-  let previous;
+  let current;
+  let itemsSignature;
+
+  function selectTab(tab) {
+    for (const button of tabs) {
+      const selected = button === tab;
+      button.setAttribute("aria-selected", String(selected));
+      button.tabIndex = selected ? 0 : -1;
+      el(button.getAttribute("aria-controls")).hidden = !selected;
+    }
+  }
+  for (const [index, tab] of tabs.entries()) {
+    tab.addEventListener("click", () => selectTab(tab));
+    tab.addEventListener("keydown", event => {
+      const position = {ArrowLeft: index - 1, ArrowRight: index + 1, Home: 0, End: tabs.length - 1}[event.key];
+      if (position === undefined) return;
+      event.preventDefault();
+      const target = tabs[(position + tabs.length) % tabs.length];
+      selectTab(target);
+      target.focus();
+    });
+  }
+  prev.addEventListener("click", () => loadPage(current.page - 1));
+  next.addEventListener("click", () => loadPage(current.page + 1));
 
   function edit(item) {
     editing = item;
@@ -76,11 +102,23 @@ function createViewerInbox() {
 
   return function render(snapshot) {
     if (!snapshot) return;
-    const signature = JSON.stringify(snapshot);
-    if (signature === previous) return;
-    previous = signature;
-    el("viewer-inbox").hidden = !snapshot.items.length;
-    el("viewer-count").textContent = String(snapshot.pending);
-    el("viewer-requests").replaceChildren(...snapshot.items.map(card));
+    if (snapshot.pending !== current?.pending) {
+      el("viewer-count").textContent = String(snapshot.pending);
+      viewerTab.setAttribute("aria-description", `${snapshot.pending} на модерации`);
+    }
+    const {page, pages, items} = snapshot;
+    if (page !== current?.page || pages !== current?.pages) {
+      prev.disabled = page <= 1;
+      next.disabled = page >= pages;
+      el("viewer-page").textContent = `Страница ${page} из ${pages}`;
+      el("viewer-pages").hidden = pages <= 1;
+    }
+    current = snapshot;
+    const signature = JSON.stringify(items);
+    if (signature !== itemsSignature) {
+      itemsSignature = signature;
+      el("viewer-requests").replaceChildren(...items.map(card));
+      message("viewer-empty", items.length ? "" : "Заявок зрителей пока нет.");
+    }
   };
 }

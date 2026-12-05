@@ -32,13 +32,30 @@
     <p class="notice error" id="error" role="alert" hidden></p>
     <div class="workspace">
       <div class="column">
-        <section class="panel compose-panel"><h2>Новая заявка</h2>
-          <form id="request-form" class="stack" data-validation-message="error">
-            <label for="request">О чём будет песня?</label>
-            <textarea id="request" rows="3" maxlength="4000" required></textarea>
-            <div class="actions"><button class="primary" id="create-draft" type="submit">Создать черновик</button>
-              <button id="use-example" type="button" hidden>Рискнуть</button><span class="hint" id="request-status" role="status"></span></div>
-          </form>
+        <section class="panel compose-panel">
+          <div class="compose-tabs" id="request-tabs" role="tablist" aria-label="Заявки">
+            <button type="button" role="tab" id="manual-request-tab" aria-controls="manual-request" aria-selected="true">Новая заявка</button>
+            <button type="button" role="tab" id="viewer-request-tab" aria-controls="viewer-inbox" aria-selected="false" tabindex="-1">
+              <span>Заявки зрителей</span><span class="count" id="viewer-count" aria-hidden="true">0</span>
+            </button>
+          </div>
+          <div id="manual-request" role="tabpanel" aria-labelledby="manual-request-tab">
+            <form id="request-form" class="stack" data-validation-message="error">
+              <label for="request">О чём будет песня?</label>
+              <textarea id="request" rows="3" maxlength="4000" required></textarea>
+              <div class="actions"><button class="primary" id="create-draft" type="submit">Создать черновик</button>
+                <button id="use-example" type="button" hidden>Рискнуть</button><span class="hint" id="request-status" role="status"></span></div>
+            </form>
+          </div>
+          <div id="viewer-inbox" role="tabpanel" aria-labelledby="viewer-request-tab" tabindex="0" hidden>
+            <p class="empty" id="viewer-empty">Загрузка заявок…</p>
+            <div id="viewer-requests"></div>
+            <nav class="viewer-pages" id="viewer-pages" aria-label="Страницы заявок зрителей" hidden>
+              <button type="button" id="viewer-prev" disabled>Назад</button>
+              <span class="hint" id="viewer-page" role="status"></span>
+              <button type="button" id="viewer-next" disabled>Далее</button>
+            </nav>
+          </div>
         </section>
         <section class="panel" id="draft-panel" hidden>
           <div class="section-head"><h2>Черновик</h2><span id="save-status" class="hint" role="status"></span></div>
@@ -114,10 +131,6 @@
         </section>
       </div>
       <div class="column">
-        <section class="panel" id="viewer-inbox" aria-labelledby="viewer-heading" hidden>
-          <div class="section-head"><div class="heading-group"><h2 id="viewer-heading">Заявки зрителей</h2><span class="count" id="viewer-count">0</span></div></div>
-          <div id="viewer-requests"></div>
-        </section>
         <section class="panel"><div class="section-head"><h2>Очередь</h2><span class="count" id="queue-count">0</span></div><div id="jobs"><p class="empty">Загрузка очереди…</p></div>
           <p class="hint" id="ready-notice" role="status" hidden></p>
         </section>
