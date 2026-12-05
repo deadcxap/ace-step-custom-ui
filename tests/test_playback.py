@@ -370,14 +370,18 @@ async def test_instrumental_history_keeps_chosen_meter_and_fixed_duration(studio
     assert payload["lyrics"] == "[Instrumental]" and payload["vocal_language"] == "unknown"
 
 
-async def test_player_keeps_lyrics_collapsed_across_songs(studio):
+async def test_player_lyrics_start_collapsed_and_stay_collapsed_across_songs(studio):
     page = studio
     await submit_song(page, "Первый трек", "[Verse]\nПервый куплет")
     text = page.locator("#player-lyrics-content")
+    toggle = page.locator("#player-lyrics summary")
     await pw.expect(text).to_have_text("Первый куплет")
+    await pw.expect(toggle).to_be_visible()
+    await pw.expect(text).to_be_hidden()
     player = page.locator("#player")
     await player.evaluate("p => { p.currentTime = 0.5; }")
-    toggle = page.locator("#player-lyrics summary")
+    await toggle.click()
+    await pw.expect(text).to_be_visible()
     await toggle.click()
     await pw.expect(text).to_be_hidden()
     assert await player.evaluate("p => p.paused && p.currentTime >= 0.49")
