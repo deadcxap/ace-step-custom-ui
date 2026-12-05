@@ -772,10 +772,15 @@ function createHistoryRow(job) {
   if (job.owner_name) status.prepend("Студия ", dom("span", "history-owner"), " · ");
   info.append(dom("div", "item-title", job.request), status, dom("p", "danger history-error"), metrics);
   const actions = dom("div", "actions");
-  const listen = action("Слушать", "history-listen", () => playJob(job));
+  const listen = labelHistoryIcon(dom("button", "history-listen"), "play", "Слушать");
+  listen.type = "button";
+  const stop = dom("span", "stop-icon");
+  stop.setAttribute("aria-hidden", "true");
+  listen.append(stop);
+  listen.addEventListener("click", () => toggleHistoryPlayback(job));
   const download = dom("a", "button-link history-download", "Скачать");
   download.href = audioPath(job.id) + "?download=true";
-  actions.append(labelHistoryIcon(listen, "play", "Слушать"), labelHistoryIcon(download, "download", "Скачать"));
+  actions.append(listen, labelHistoryIcon(download, "download", "Скачать"));
   if (job.is_own !== false) {
     const variant = action("Ещё вариант", "history-variant", () => createVariant(job.id));
     const remove = action("Удалить", "danger history-delete", async () => {
@@ -879,7 +884,39 @@ async function playSignal(name) {
     note.onended = () => { note.disconnect(); gain.disconnect(); };
   });
 }
-let startingPlayback = false;
+const mainPlayer = el("player");
+let startingPlayback = null;
+
+function playingTrackId() {
+  return mainPlayer.paused || mainPlayer.ended || mainPlayer.error ? null : playerId;
+}
+
+function setHistoryPlaybackButton(button, playing) {
+  const label = playing ? "Остановить" : "Слушать";
+  button.classList.toggle("primary", playing);
+  button.title = label;
+  button.setAttribute("aria-label", label);
+}
+
+function updatePlaybackControls() {
+  const id = playingTrackId();
+  mainPlayer.closest("section").classList.toggle("playing", id !== null);
+  const history = el("history");
+  const previous = history.querySelector(".history-listen.primary");
+  const current = id === null ? null : history.querySelector(`[data-id="${CSS.escape(id)}"] .history-listen:not([hidden])`);
+  if (previous === current) return;
+  if (previous) setHistoryPlaybackButton(previous, false);
+  if (current) setHistoryPlaybackButton(current, true);
+}
+
+function toggleHistoryPlayback(job) {
+  message("error");
+  if (playingTrackId() === job.id) {
+    mainPlayer.pause();
+    mainPlayer.currentTime = 0;
+  } else playJob(job);
+}
+
 async function showPlayerLyrics(id) {
   const section = el("player-lyrics");
   const content = el("player-lyrics-content");
@@ -912,15 +949,17 @@ function selectTrack(job, staged) {
     showPlayerLyrics(job.id);
   }
 }
-async function playJob(job) {
+function playJob(job) {
   waitingTracks = waitingTracks.filter(id => id !== job.id);
   selectTrack(job, "requested");
-  startingPlayback = true;
-  try { await el("player").play(); }
-  catch (error) {
-    if (playerId !== job.id || error.name === "AbortError") return;
+  const playback = mainPlayer.play();
+  startingPlayback = playback;
+  playback.catch(error => {
+    if (startingPlayback !== playback || playerId !== job.id || error.name === "AbortError") return;
     el("player-status").textContent = error.name === "NotAllowedError" ? "Нажмите ▶ на плеере, чтобы начать воспроизведение." : "Не удалось воспроизвести трек. Попробуйте скачать файл.";
-  } finally { startingPlayback = false; }
+  }).finally(() => {
+    if (startingPlayback === playback) startingPlayback = null;
+  });
 }
 function nextSong() {
   const id = waitingTracks.shift();
@@ -973,10 +1012,11 @@ function handleReady() {
     selectTrack(ready.at(-1), "history");
   }
 }
-el("player").addEventListener("ended", nextSong);
-el("player").addEventListener("play", () => { stagedTrack = null; el("player").closest("section").classList.add("playing"); el("player-status").textContent = ""; });
-el("player").addEventListener("pause", () => el("player").closest("section").classList.remove("playing"));
-el("player").addEventListener("ended", () => el("player").closest("section").classList.remove("playing"));
+mainPlayer.addEventListener("play", () => { stagedTrack = null; el("player-status").textContent = ""; });
+for (const event of ["play", "pause", "ended", "emptied", "error"]) {
+  mainPlayer.addEventListener(event, updatePlaybackControls);
+}
+mainPlayer.addEventListener("ended", nextSong);
 let settingsAtOpen;
 el("open-settings").addEventListener("click", () => {
   settingsAtOpen = {...state.settings};
@@ -1164,6 +1204,7 @@ async function refresh() {
   updateCreateButtons();
   el("regen-draft").disabled = draftBusy;
   renderDraftList(); renderJobs(); renderViewerRequests(state.viewer_requests); renderConnection(); handleReady();
+  updatePlaybackControls();
 }
 async function poll() {
   await refresh();
